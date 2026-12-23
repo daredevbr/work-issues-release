@@ -1,0 +1,17 @@
+/out/
+/.vs/
+__pycache__/
+*.pyc
+*.obj
+*.pdb
+*.asi
+*.dll
+*.lib
+*.exe
+*.zip
+*.log
+*.sav
+*.oanim
+*.rpf
+*.bak
+.env
