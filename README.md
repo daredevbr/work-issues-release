@@ -1,5 +1,12 @@
 # Work Issues
 
+> [!IMPORTANT]
+> **Your game files stay yours.** We do not publish, host, distribute or link to Rockstar Games or Take-Two game files or assets. These mods and their installers do not edit or replace the official game executable or asset archives on disk. We don't know where you got your files and can't tell you where or how to get them. You must supply your own lawfully obtained copy.
+>
+> The mods change behavior while the game runs. They write mod files and settings. Work Issues can also record progress through VISE and affect in-game earnings. Back up your saves before playing. Our own contributions are original. Adult Enterprise builds on OStimGTA, and licensed code and components remain credited to their authors. We're independent, with no official affiliation or endorsement. We don't support piracy or intellectual property infringement.
+
+Building this exact release? Use the [v0.5.0 source snapshot](https://github.com/daredevbr/work-issues-release/tree/v0.5.0). This front page includes an extra notice for players.
+
 **Three clubs. One very private inbox.** An unofficial, adults-only side job for offline story mode on Windows x64.
 
 Boobie Ike has a shift going spare. Take the offer, pick a club and clock in at the desk. Want to stick to the dance floor? Turn off private dances and extras. Want to see which club actually paid the bills? Your phone keeps the receipts. Jason stays out of it. The secret is part of the story and has no effect on the relationship.
