@@ -73,6 +73,7 @@ tools/setup/Appearance.cs
 tools/setup/Contracts.cs
 tools/setup/IconCompiler.cs
 tools/setup/Journal.cs
+tools/setup/Larp.cs
 tools/setup/Manager.cs
 tools/setup/Preferences.cs
 tools/setup/Program.cs

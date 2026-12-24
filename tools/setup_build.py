@@ -50,7 +50,7 @@ def assemble(files, meta, source):
         'using System.Reflection;\n'
         '[assembly: AssemblyTitle("Work Issues")]\n'
         '[assembly: AssemblyProduct("Work Issues")]\n'
-        '[assembly: AssemblyDescription("Work Issues setup for VODKA")]\n'
+        '[assembly: AssemblyDescription("Work Issues setup for LARP")]\n'
         f'[assembly: AssemblyVersion("{version}.0")]\n'
         f'[assembly: AssemblyFileVersion("{version}.0")]\n',encoding="utf-8")
     resources={

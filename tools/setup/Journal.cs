@@ -34,6 +34,7 @@ namespace WorkIssues.Setup
     {
         public int schema { get; set; }
         public string session { get; set; }
+        public string plugins_dir { get; set; }
         public string step { get; set; }
         public string operation { get; set; }
         public string timestamp { get; set; }
@@ -48,11 +49,12 @@ namespace WorkIssues.Setup
         internal static Pending Read(Runner runner)
         {
             var marker = Codec.Read<Pending>(runner.Read(Layout.Pending),"pending.json");
-            if (marker.schema==1 || marker.schema==2)
+            if (marker.schema>=1 && marker.schema<7)
                 throw new InvalidDataException("Use the previous version's installer to finish recovery.");
-            if (marker.schema!=3 || !Layout.ValidId(marker.session) || !Layout.ValidId(marker.step) ||
+            if (marker.schema!=7 || !Layout.ValidId(marker.session) || !Layout.ValidId(marker.step) ||
                 !Layout.ValidHash(marker.digest))
                 throw new InvalidDataException("Invalid pending operation. Keep your backups.");
+            runner.Location?.Match(marker.plugins_dir);
             Checkpoint.Validate(marker.after);
             return marker;
         }
@@ -74,7 +76,8 @@ namespace WorkIssues.Setup
             before=Checkpoint.Capture(local,files);
             if (!Layout.ValidId(session)) throw Layout.InvalidManifest();
             marker=new Pending {
-                schema=3, session=session, step=Layout.Id(), timestamp=Layout.Time(),
+                plugins_dir=runner.Location?.Plugins,
+                schema=7, session=session, step=Layout.Id(), timestamp=Layout.Time(),
                 operation=operation, digest=Codec.Hash(Codec.Json(before))
             };
         }
@@ -174,18 +177,14 @@ namespace WorkIssues.Setup
             runner.RequireStopped();
             var record=runner.Read(Layout.Pending);
             var pending=Pending.Read(runner);
-            // The first 0.5 installer wrote operation.json during preparation.
-            // Accept its interrupted records without reclassifying completed
-            // operations. Two matching candidates would still be ambiguous.
-            bool legacy=pending.operation=="Remove" && runner.Exists(pending.OperationFile);
-            if (legacy && runner.Exists(pending.Preparation)) throw Layout.InvalidManifest();
-            runner.Verified(legacy ? pending.OperationFile : pending.Preparation,Codec.Hash(record));
+            runner.Verified(pending.Preparation,Codec.Hash(record));
             Checkpoint before;
             var oldFiles=LoadSnapshot(runner,pending.Folder,pending.digest,out before);
             if (pending.operation==SettingsReturn.Operation) CheckReturn(pending,before,oldFiles);
             else if (oldFiles[Layout.State]!=null)
             {
                 var state=Receipt.Parse(oldFiles[Layout.State]);
+                runner.Location?.Match(state.plugins_dir);
                 if (state.id!=pending.session) throw new InvalidDataException("The backup belongs to a different installation.");
             }
             else if (oldFiles.Any(file=>file!=null))
@@ -196,12 +195,6 @@ namespace WorkIssues.Setup
             for (int i=0;i<current.Length;++i)
                 if (current[i]!=before.hashes[i] && current[i]!=pending.after[i])
                     throw new IOException("File changed outside setup. Keep " + Layout.Paths[i] + ".");
-            if (legacy)
-            {
-                // Keep the exact bytes, even if recovery itself is interrupted.
-                runner.Verified(pending.OperationFile,Codec.Hash(record));
-                File.Move(runner.Resolve(pending.OperationFile),runner.Resolve(pending.Preparation));
-            }
             var order = oldFiles[Layout.Plugin]==null ? Layout.RemoveOrder : Layout.WriteOrder;
             foreach (int i in order) if (Writes(pending,i)) runner.Swap(i,current[i],oldFiles[i],pending.Folder);
             Verify(runner,before.hashes);

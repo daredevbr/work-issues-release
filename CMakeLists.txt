@@ -17,7 +17,7 @@ if(MSVC)
 endif()
 # The SDK directories can be supplied independently of either checkout.
 set(WI_DEPS "${CMAKE_CURRENT_SOURCE_DIR}/upstream")
-set(VISE "${WI_DEPS}/VISE" CACHE PATH "VISE 0.9.8 bundle sources")
+set(VISE "${WI_DEPS}/VISE" CACHE PATH "VISE 0.9.10 bundle sources")
 set(AE_SDK "${WI_DEPS}/AdultEnterprise/include" CACHE PATH "Adult Enterprise public C SDK")
 option(WI_PLUGINS "Build WorkIssues.asi" ON)
 if(WI_PLUGINS)

@@ -15,6 +15,9 @@ namespace WorkIssues.Setup
     internal sealed class Runner
     {
         internal readonly string Root;
+        internal readonly LarpLayout Location;
+        internal string Plugins => Location?.Plugins ?? Layout.PluginRoot;
+        internal string Destination => Physical(Plugins);
         private readonly Func<bool> running;
         internal Runner(string path) : this(path, DetectProcess) { }
         // Only the unit tests supply a synthetic process inventory. Neither
@@ -22,14 +25,8 @@ namespace WorkIssues.Setup
         internal Runner(string path, Func<bool> processInventory)
         {
             running=processInventory ?? throw new ArgumentNullException(nameof(processInventory));
-            if (String.IsNullOrWhiteSpace(path)) throw new IOException("Choose your VODKA folder.");
-            Root = Path.GetFullPath(path).TrimEnd('\\');
-            if (Root.StartsWith(@"\\", StringComparison.Ordinal) || Root.Length <= 3 ||
-                !Directory.Exists(Root))
-                throw new DirectoryNotFoundException("Choose the local folder that contains vodka.exe.");
-            for (var dir = new DirectoryInfo(Root); dir != null; dir = dir.Parent)
-                RejectLink(dir.FullName, dir.Attributes);
-            if (!Exists("vodka.exe")) throw new IOException("No vodka.exe here. Choose the VODKA runner folder.");
+            Root=LarpLayout.Select(path);
+            Location=new LarpLayout(Read("vise.ini"));
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -48,13 +45,14 @@ namespace WorkIssues.Setup
             if ((attributes & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("The destination contains a link or reparse point. " + path);
         }
-        private static void RejectHardLink(FileStream stream, string path)
+        internal static void RejectHardLink(FileStream stream, string path)
         {
             FileInformation info;
             if (!GetFileInformationByHandle(stream.SafeFileHandle,out info) || info.LinkCount != 1)
                 throw new IOException("Could not confirm this file has only one link. " + path);
         }
-        internal string Resolve(string relative)
+        internal string Resolve(string relative) => Physical(Location==null ? relative : Location.Map(relative));
+        internal string Physical(string relative)
         {
             if (String.IsNullOrEmpty(relative) || Path.IsPathRooted(relative) || relative.Contains(":"))
                 throw new IOException("Invalid path.");
@@ -70,8 +68,22 @@ namespace WorkIssues.Setup
             }
             string full = Path.GetFullPath(current);
             if (!full.StartsWith(Root + "\\",StringComparison.OrdinalIgnoreCase))
-                throw new IOException("Destination outside VODKA.");
+                throw new IOException("Destination outside the runtime.");
             return full;
+        }
+        internal void VerifyProfile(string relative)
+        {
+            using (var stream=File.Open(Physical(relative),FileMode.Open,FileAccess.Read,FileShare.Read))
+            {
+                RejectHardLink(stream,relative);
+                if (stream.Length>1024*1024) throw new IOException("Invalid Scarlett 1.0.2.1 profile.");
+                using (var data=new MemoryStream())
+                {
+                    stream.CopyTo(data);
+                    if (Codec.Hash(data.ToArray())!=LarpLayout.ProfileHash)
+                        throw new IOException("The 1.0.2.1 profile differs from the VISE 0.9.10 bundle.");
+                }
+            }
         }
         internal bool Exists(string path)
         {
@@ -169,17 +181,16 @@ namespace WorkIssues.Setup
 
         internal void CheckHost(Dictionary<string,string> expected)
         {
-            foreach (string path in new[]{"vodka.exe","vise.ini","vise-bundle.json","profiles/1.0.2.1.json"})
-                Require(path);
+            Release.CheckHost(expected);
             HostInfo vise = Codec.Read<HostInfo>(Read("vise-bundle.json"), "vise-bundle.json");
             if (vise.schema != "vise.bundle_manifest.v1" || vise.abi != "1.1" ||
                 vise.platform != "windows-x64" || vise.target_build != "1.0.2.1" ||
-                vise.version != "0.9.8" || vise.vicehook_abi != "0.30.0" || vise.entry_proxy != "xinput1_4.dll")
-                throw new IOException("Install VISE 0.9.8 x64 for Scarlett 1.0.2.1 with ViceHook 0.30.0 from the same bundle.");
+                vise.version != "0.9.10" || vise.vicehook_abi != "0.30.0" || vise.entry_proxy != "xinput1_4.dll")
+                throw new IOException("Install VISE 0.9.10 x64 for Scarlett 1.0.2.1 with ViceHook 0.30.0 from the same bundle.");
             foreach (string path in Layout.Dependencies)
             {
                 Require(path);
-                if (Codec.HashFile(Resolve(path)) != expected[path])
+                if (Codec.Hash(Read(path)) != expected[path])
                     throw new IOException("The version of " + path + " does not match the tested VISE bundle. No module will be replaced.");
             }
         }
@@ -194,10 +205,10 @@ namespace WorkIssues.Setup
                 messages.Add("VISF has intimacy.enabled=1. Check this option if you see duplicate club shifts. Setup will leave it alone.");
             return messages.ToArray();
         }
-        internal bool IsRunning() => running();
+        internal bool IsRunning() => running() || LarpLayout.Busy();
         private static bool DetectProcess()
         {
-            foreach (var name in new[]{"vodka","game_scarlett_master","larp"})
+            foreach (var name in new[]{"vodka","game_scarlett_master","larp","larp-launcher","larp-more-better"})
             {
                 var running = Process.GetProcessesByName(name);
                 foreach (var process in running) process.Dispose();
@@ -207,11 +218,17 @@ namespace WorkIssues.Setup
         }
         internal void RequireStopped()
         {
-            if (IsRunning()) throw new IOException("Close the game and VODKA, then try again.");
+            if (IsRunning()) throw new IOException("Close the game and launcher, then try again.");
         }
         internal sealed class Guard : IDisposable
         {
             private readonly Mutex mutex;
+            private readonly FileStream config;
+            internal Guard(Runner runner) : this(runner.Root)
+            {
+                try { config=runner.Location?.Lock(runner); }
+                catch { Dispose(); throw; }
+            }
             internal Guard(string root)
             {
                 string key = Codec.Hash(Codec.Utf8.GetBytes(root.ToUpperInvariant()));
@@ -226,7 +243,11 @@ namespace WorkIssues.Setup
                 }
                 catch (AbandonedMutexException) { /* the journal will identify any incomplete transaction */ }
             }
-            public void Dispose() { mutex.ReleaseMutex(); mutex.Dispose(); }
+            public void Dispose()
+            {
+                try { config?.Dispose(); }
+                finally { mutex.ReleaseMutex(); mutex.Dispose(); }
+            }
         }
     }
 }

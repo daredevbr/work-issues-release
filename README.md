@@ -5,28 +5,32 @@
 >
 > The mods change behavior while the game runs. They write mod files and settings. Work Issues can also record progress through VISE and affect in-game earnings. Back up your saves before playing. Our own contributions are original. Adult Enterprise builds on OStimGTA, and licensed code and components remain credited to their authors. We're independent, with no official affiliation or endorsement. We don't support piracy or intellectual property infringement.
 
-Building this exact release? Use the [v0.5.0 source snapshot](https://github.com/daredevbr/work-issues-release/tree/v0.5.0). This front page includes an extra notice for players.
-
 **Three clubs. One very private inbox.** An unofficial, adults-only side job for offline story mode on Windows x64.
 
 Boobie Ike has a shift going spare. Take the offer, pick a club and clock in at the desk. Want to stick to the dance floor? Turn off private dances and extras. Want to see which club actually paid the bills? Your phone keeps the receipts. Jason stays out of it. The secret is part of the story and has no effect on the relationship.
 
-[Get Work Issues 0.5.0](https://github.com/daredevbr/work-issues-release/releases/tag/v0.5.0) · [Quick guide and controls](GUIDE.md) · [Build from source](BUILD.md) · [Credits](NOTICE.md)
+[Download Work Issues 0.5.1](https://github.com/daredevbr/work-issues-release/releases/tag/v0.5.1) · [Install, migrate and play](GUIDE.md) · [Build from source](BUILD.md) · [Credits](NOTICE.md)
+
+## What changed in 0.5.1
+
+Setup now follows the VISE plugin folder on **LARP**. In LARP More Better the usual destination is `bin/plugins`. The two game modules keep their original 0.5.0 identities, settings and interfaces. If you already have one working copy of each module there, keep it. The fix changes where the installer looks and writes.
 
 ## First time here?
 
-Start with a working, lawfully obtained copy of the game, **Scarlett 1.0.2.1**, running offline in VODKA. The folder you want contains `vodka.exe`. That's the runner folder, even if your game files live somewhere else.
+Start with a working offline installation of **Scarlett 1.0.2.1** on Windows x64. Close the game and launcher. Back up your saves, mod folders and settings.
 
-1. **Install [VISE 0.9.8](https://github.com/letilav0/VISE/releases/tag/v0.9.8).** Pick `VISE-Runner-Bundle-0.9.8-windows-x64.zip` and follow its Windows instructions. Keep the included ViceHook 0.30.0 compatibility layer. A standalone ViceHook DLL can break this setup.
-2. **Install [Adult Enterprise 0.5.0](https://github.com/daredevbr/adult-enterprise-release/releases/tag/v0.5.0)** in that same runner. Set up your animation library with `AE-Animation-Manager.exe`. Choose the VODKA folder, add the permitted base and any compatible packs, apply, then choose **Verify**. Check for both standing gestures and a two-person floor entry. File counts alone can't tell you if a scene will play.
-3. **Install Work Issues last.** Back up your saves and settings, then close the game and launcher. Pick **one** of the two downloads below. No Python or compiler is needed to play.
+1. Install the [VISE 0.9.10 Windows runner bundle](https://github.com/letilav0/VISE/releases/tag/v0.9.10) with its own ViceHook 0.30.0 and 1.0.2.1 profile. Keep the bundle together beside `larp.exe`.
+2. Install [Adult Enterprise 0.5.1](https://github.com/daredevbr/adult-enterprise-release/releases/tag/v0.5.1) in that runtime. Use AE Animation Manager to add a permitted base and any compatible packs, apply, then choose **Verify**. Look for both standing gestures and a two-person floor entry before playing.
+3. Install Work Issues last. Choose one method below. If you used `mods` before, [migrate your settings first](GUIDE.md#moving-from-an-older-layout).
 
 | Download | What to do |
 |---|---|
-| `WorkIssues-0.5.0-Setup.exe` | Recommended. Run it from a short local path outside VODKA. Confirm the folder and choose **Install Work Issues**. It needs .NET Framework 4.8. Keep the EXE for checks, repair and removal. |
-| `WorkIssues-0.5.0-Manual.zip` | Extract somewhere separate. Follow [Manual install](GUIDE.md#manual-install) before copying the four mod files. Leave the EXE out of this installation. |
+| `WorkIssues-0.5.1-Setup.exe` | Run this outside the game folder. Select the LARP folder or its `bin` folder, check **Install folder**, then choose **Install Work Issues**. Keep this EXE for checks and removal. It needs .NET Framework 4.8. |
+| `WorkIssues-0.5.1-Manual.zip` | Extract elsewhere and follow [Manual install](GUIDE.md#manual-install). Copy the contents of `plugins` into the folder selected by VISE. |
 
-The **Source code** button exports the same source ZIP offered with this release, even if the game is not installed. It isn't a third installation method.
+The **Source code** button exports the same archive as `WorkIssues-0.5.1-source.zip`. Neither a compiler nor Python is needed to play.
+
+**Verification scope.** The original pair loaded under VISE 0.9.10 in LARP More Better 0.8.1. Installation checks cover the destination, package files and history. A full playthrough and phone navigation on this build remain unverified.
 
 ## Your first shift
 
@@ -51,7 +55,7 @@ QoS tracks each club separately. One completed private dance or extra counts as 
 
 ## Coming up in 0.6
 
-We're trying a softer finish to hugs and kisses. The new defaults are five seconds for a hug and six for a kiss. Imported timings stay yours, including the current four and five seconds. This download stays on **0.5.0** and needs **AE 0.5.0**.
+We're trying a softer finish to hugs and kisses. The new defaults are five seconds for a hug and six for a kiss. Imported timings stay yours, including the current four and five seconds. The **0.5.1** installer keeps the 0.5.0 gameplay defaults.
 
 ## Credits and use
 

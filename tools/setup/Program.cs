@@ -29,7 +29,7 @@ namespace WorkIssues.Setup
                          Enum.TryParse(value,true,out parsed) && Enum.IsDefined(typeof(ActionName),parsed) &&
                          String.Equals(parsed.ToString(),value,StringComparison.OrdinalIgnoreCase))
                     action=parsed;
-                else throw new InvalidDataException("Invalid or repeated option. Use --action Status, Check, Install, Update, Repair, Rollback, Remove, Recover or RestoreSettings. Use --runner to select the VODKA folder.");
+                else throw new InvalidDataException("Invalid or repeated option. Use --action Status, Check, Install, Update, Repair, Rollback, Remove, Recover or RestoreSettings. Use --runner to select the LARP folder or its bin folder.");
             }
             if (preferences!=null && action!=ActionName.Install && action!=ActionName.RestoreSettings)
                 throw new InvalidDataException("Use --settings-from with --action Install or RestoreSettings.");

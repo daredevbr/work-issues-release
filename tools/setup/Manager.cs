@@ -9,6 +9,8 @@ namespace WorkIssues.Setup
 
     internal sealed class Inventory
     {
+        public string Destination;
+        public bool HasHistory;
         public string Version, Previous, Problem, Backup, SettingsToken;
         public bool Pending, CanRemove, Running, CanRollBack, Earlier;
         public ActionName Suggested = ActionName.Check;
@@ -22,7 +24,7 @@ namespace WorkIssues.Setup
             if (Previous!=null) info.Add("Previous version available  " + Previous);
             info.AddRange(Notes);
             if (Problem!=null) info.Add(Problem);
-            if (Running) info.Add("Close the game and VODKA before changing any files.");
+            if (Running) info.Add("Close the game and launcher before changing any files.");
             return String.Join(Environment.NewLine,info);
         }
     }
@@ -37,6 +39,18 @@ namespace WorkIssues.Setup
 
         private void CheckOwnership(byte[][] current,Receipt state)
         {
+            if (runner.Location!=null && state!=null)
+            {
+                runner.Location.Match(state.plugins_dir);
+                if (state.provider_sha256!=release.Meta.provider_sha256 ||
+                    state.provider_manifest_sha256!=release.Meta.provider_manifest_sha256 ||
+                    state.sdk_sha256!=release.Meta.sdk_sha256 ||
+                    state.onlygram_sdk_sha256!=release.Meta.onlygram_sdk_sha256 ||
+                    Layout.Dependencies.Any(name=>state.host[name]!=release.Meta.host[name]) ||
+                    (state.version==release.Meta.version &&
+                     !state.files.Select(f=>f.sha256).SequenceEqual(release.Meta.files.Select(f=>f.sha256))))
+                    throw new IOException("Different release on record. Use the matching installer.");
+            }
             runner.IsFolder(Layout.ModDir);
             runner.IsFolder(Layout.Locales);
             if (state==null)
@@ -63,7 +77,8 @@ namespace WorkIssues.Setup
                     throw new IOException("This package has the same version number but different files. Keep your current installation.");
             }
             runner.CheckHost(release.Meta.host);
-            Provider.Check(runner,release.Meta.sdk_sha256,release.Meta.onlygram_sdk_sha256,release.Meta.provider_sha256);
+            runner.Location?.CheckCopies(runner,release.Meta,release.Bytes[Layout.Plugin].Length);
+            Provider.Check(runner,release.Meta.sdk_sha256,release.Meta.onlygram_sdk_sha256,release.Meta.provider_sha256,release.Meta.provider_manifest_sha256);
         }
 
         private void VerifyPrevious(Receipt state,out byte[][] previous,out Receipt old)
@@ -72,6 +87,7 @@ namespace WorkIssues.Setup
             Checkpoint snapshot;
             previous=Journal.LoadSnapshot(runner,state.Folder+"/changes/"+state.previous,state.previousDigest,out snapshot);
             old=Receipt.Parse(previous[Layout.State]);
+            runner.Location?.Match(old.plugins_dir);
             if (old.id!=state.id || Layout.VersionOf(old.version)>=Layout.VersionOf(state.version) ||
                 !Complete(previous,old))
                 throw new IOException("The restore point belongs to a different installation.");
@@ -79,7 +95,7 @@ namespace WorkIssues.Setup
                 runner.Verified(old.DefaultFile(i),old.files[i].sha256);
             Preferences.ValidateBundle(previous);
             runner.CheckHost(old.host);
-            Provider.Check(runner,old.sdk_sha256,old.onlygram_sdk_sha256,old.provider_sha256);
+            Provider.Check(runner,old.sdk_sha256,old.onlygram_sdk_sha256,old.provider_sha256,old.provider_manifest_sha256);
         }
 
         private static bool Complete(byte[][] current, Receipt state)
@@ -108,15 +124,18 @@ namespace WorkIssues.Setup
 
         internal Inventory Inspect()
         {
-            using (new Runner.Guard(runner.Root)) return Scan();
+            using (new Runner.Guard(runner)) return Scan();
         }
         private Inventory Scan()
         {
-            var view=new Inventory {Running=runner.IsRunning()};
+            var view=new Inventory {Running=runner.IsRunning(), Destination=runner.Destination};
+            view.HasHistory=runner.IsFolder(Layout.History);
+            view.Notes.Add("Work Issues destination  "+runner.Destination);
             // The name and version alone cannot distinguish two providers built
             // against the same ABI. Show the expected module even if it is absent.
             view.Notes.Add("Required Adult Enterprise 0.5.0 with Onlygram, module SHA-256  "+
                 release.Meta.provider_sha256.ToLowerInvariant());
+            view.Notes.Add("Required AE manifest SHA-256  "+release.Meta.provider_manifest_sha256.ToLowerInvariant());
             try
             {
                 if (runner.Exists(Layout.Pending))
@@ -173,8 +192,8 @@ namespace WorkIssues.Setup
                 }
                 view.Notes.AddRange(runner.Warnings());
                 CheckTarget(state);
-                view.Notes.Add("Verified VISE 0.9.8, ViceHook 0.30.0 and Adult Enterprise 0.5.0 with Onlygram.");
-                view.Notes.Add("Open AE Animation Manager and choose Verify. Look for both gestures and a two-person floor entry.");
+                view.Notes.Add("Verified VISE 0.9.10, ViceHook 0.30.0 and Adult Enterprise 0.5.0 with Onlygram.");
+                view.Notes.Add("Library contents are not checked here. Use Verify in AE Animation Manager before playing.");
                 var next=PrepareContents(current,state);
                 if (state==null)
                 {
@@ -206,7 +225,7 @@ namespace WorkIssues.Setup
         {
             if (!Enum.IsDefined(typeof(ActionName),action))
                 throw new InvalidDataException("Unknown setup action.");
-            using (new Runner.Guard(runner.Root))
+            using (new Runner.Guard(runner))
             {
                 if (preferences!=null && action!=ActionName.Install && action!=ActionName.RestoreSettings)
                     throw new IOException("Use --settings-from with Install or RestoreSettings.");
@@ -226,6 +245,13 @@ namespace WorkIssues.Setup
                     throw new IOException("Choose Recover to finish the interrupted operation.");
                 runner.RequireStopped();
                 byte[][] current=ReadFiles();
+                if (action==ActionName.Remove || action==ActionName.Rollback || action==ActionName.RestoreSettings)
+                {
+                    runner.CheckHost(release.Meta.host);
+                    if (current[Layout.State]!=null)
+                        runner.Location.Match(Codec.Read<Receipt>(current[Layout.State],"active.json").plugins_dir);
+                    runner.Location.CheckCopies(runner,release.Meta,release.Bytes[Layout.Plugin].Length);
+                }
                 if (action==ActionName.RestoreSettings) return SettingsReturn.Restore(runner,preferences,current);
                 Receipt state=current[Layout.State]==null ? null : Receipt.Parse(current[Layout.State]);
                 if (state==null && action==ActionName.Remove) return "No managed installation to remove.";
@@ -271,7 +297,8 @@ namespace WorkIssues.Setup
             string operation=state==null?"Install":updating?"Update":"Repair";
             var journal=new Journal(runner,id,operation,current);
             var receipt=new Receipt {
-                schema=5, id=id, version=release.Meta.version, installed=state?.installed ?? Layout.Time(),
+                plugins_dir=runner.Location?.Plugins,
+                schema=9, provider_manifest_sha256=release.Meta.provider_manifest_sha256, id=id, version=release.Meta.version, installed=state?.installed ?? Layout.Time(),
                 updated=Layout.Time(), sdk_sha256=release.Meta.sdk_sha256, onlygram_sdk_sha256=release.Meta.onlygram_sdk_sha256,
                 provider_sha256=release.Meta.provider_sha256,
                 files=release.Meta.files,

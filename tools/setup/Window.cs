@@ -16,7 +16,7 @@ namespace WorkIssues.Setup
         private readonly Release release;
         private readonly float scale;
         private readonly Panel page;
-        private readonly Label location,headline,copy,installed,previous,notice;
+        private readonly Label destination,location,headline,copy,installed,previous,notice;
         private readonly SetupButton primary,undo,remove,backup;
         private readonly ToolTip hint = new ToolTip { AutoPopDelay=15000, InitialDelay=350 };
         private string root,report="",lastResult="";
@@ -55,9 +55,11 @@ namespace WorkIssues.Setup
             var source=ButtonAt("Source code",410,27,145,42,SaveSource);
             hint.SetToolTip(source,"Save the source code and SDK headers used for this build.");
             LabelAt("VERSION   " + release.Meta.version,565,27,178,40,14,Palette.Pink,true,ContentAlignment.MiddleRight);
-            LabelAt("VODKA FOLDER",32,104,400,23,13,Palette.Muted,true);
+            LabelAt("LARP FOLDER  /  MORE BETTER",32,104,400,23,13,Palette.Muted,true);
             location=LabelAt("",45,139,472,38,15,Palette.Bright);
             location.AutoEllipsis=true;
+            destination=LabelAt("",33,186,712,23,13,Palette.Muted);
+            destination.AutoEllipsis=true;
             ButtonAt("Browse…",540,135,112,46,Choose);
             ButtonAt("Default",658,135,88,46,async ()=>await SelectPath(Paths.DefaultRunner));
 
@@ -132,7 +134,7 @@ namespace WorkIssues.Setup
         }
         private async void Choose()
         {
-            using (var dialog=new FolderBrowserDialog {Description="Choose the folder that contains vodka.exe.",
+            using (var dialog=new FolderBrowserDialog {Description="Choose the folder that contains larp.exe or bin/larp.exe.",
                 SelectedPath=Directory.Exists(root)?root:"",ShowNewFolderButton=false})
             {
                 if (dialog.ShowDialog(this)==DialogResult.OK) await SelectPath(dialog.SelectedPath);
@@ -210,16 +212,18 @@ namespace WorkIssues.Setup
         internal void Display(Inventory view,string result=null)
         {
             inventory=view;
-            report="VODKA folder  " + root + "\r\nPackage  " + release.Meta.version + "\r\n\r\n" + view.Summary();
+            destination.Text=view.Destination==null ? "" : "Install folder   "+view.Destination;
+            hint.SetToolTip(destination,destination.Text);
+            report="LARP folder  " + root + "\r\nPackage  " + release.Meta.version + "\r\n\r\n" + view.Summary();
             dot=Palette.Good;
             installed.Text=view.Version ?? "None";
             previous.Text=view.Previous ?? "—";
             primary.Text="Check files";
             undo.Visible=view.CanRollBack;
             remove.Visible=view.CanRemove;
-            backup.Visible=view.Backup!=null || Directory.Exists(Path.Combine(root,Paths.History));
+            backup.Visible=view.HasHistory;
             string alert=view.Notes.FirstOrDefault(n=>n.Contains("VISF") || n.Contains("LARP_MODS_DIR"));
-            notice.Text=alert ?? "Setup only manages Work Issues. Your saves and animation packs stay where they are.";
+            notice.Text=alert ?? "Setup follows plugins_dir in vise.ini. It leaves saves and animation packs alone.";
             notice.ForeColor=alert==null ? Palette.Muted : Palette.Alert;
             if (view.Problem!=null)
             {
@@ -249,7 +253,7 @@ namespace WorkIssues.Setup
                     headline.Text="Ready to clock in?";
                     copy.Text=view.SettingsToken!=null ?
                         "We found saved settings from your last install. You'll get to choose whether to bring them back." :
-                        "Adult Enterprise found. In AE Animation Manager, choose Verify and check for both gestures and a two-person floor scene.";
+                        "Adult Enterprise found. Before playing, choose Verify in AE Animation Manager. Keep legacy copies out of mods.";
                     primary.Text="Install Work Issues";
                     break;
                 case ActionName.Update:
@@ -265,14 +269,14 @@ namespace WorkIssues.Setup
                     break;
                 default:
                     headline.Text="Work Issues is installed";
-                    copy.Text="The mod files check out. If you've verified your animation library, launch VODKA and check Onlygram when you're free to roam.";
+                    copy.Text="The mod files check out. Use Verify in AE Animation Manager before playing. Then check Onlygram in free roam.";
                     break;
             }
             if (view.Running)
             {
                 dot=Palette.Alert;
                 headline.Text="The game is running";
-                copy.Text="Close the game and VODKA, then choose Check again.";
+                copy.Text="Close the game and LARP, then choose Check again.";
                 primary.Text="Check again";
                 inventory.Suggested=ActionName.Check;
                 remove.Visible=undo.Visible=false;
@@ -323,10 +327,15 @@ namespace WorkIssues.Setup
             }
             SetBusy(true);
             headline.Text="Checking and applying files…";
-            copy.Text="Wait until setup finishes before opening VODKA.";
+            copy.Text="Wait until setup finishes before opening LARP.";
             try
             {
-                string outcome=await Task.Run(()=>new Manager(new Runner(root),release).Execute(action,settings));
+                string outcome=await Task.Run(()=>{
+                    var selected=new Runner(root);
+                    if (!String.Equals(selected.Destination,inventory.Destination,StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("The plugin folder changed. Check the new destination before continuing.");
+                    return new Manager(selected,release).Execute(action,settings);
+                });
                 lastResult=outcome+"\r\n\r\n";
                 string[] words=outcome.Split(new[]{" Change history"," History"," Settings"," Previous build"},
                     StringSplitOptions.None);

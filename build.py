@@ -7,15 +7,18 @@ from pathlib import Path, PurePosixPath
 import re
 import runpy
 import subprocess
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parent
 TOOLS = ROOT / "tools"
 OUTPUT = ROOT / "out"
-VERSION = "0.5.0"
+# Packaging hotfix. The game still identifies the original module as 0.5.0.
+MODULE_VERSION = "0.5.0"
+MODULE_SHA256 = "6f0f7aabb7ac7f2c765104a281ffd4593f88e33584456950383ee2abf0382a8d"
+VERSION = "0.5.1"
 NAME = "WorkIssues-" + VERSION
-PAYLOAD = ("mods/WorkIssues.asi", "mods/WorkIssues/WorkIssues.ini",
-           "mods/WorkIssues/locales/en.ini", "mods/WorkIssues/locales/pt-BR.ini")
+PAYLOAD = ("plugins/WorkIssues.asi", "plugins/WorkIssues/WorkIssues.ini",
+           "plugins/WorkIssues/locales/en.ini", "plugins/WorkIssues/locales/pt-BR.ini")
 
 
 def require(condition, message):
@@ -35,7 +38,7 @@ def archive(entries):
             info = ZipInfo(path, (2026, 1, 1, 0, 0, 0))
             info.create_system = 0
             info.external_attr = 0x20
-            out.writestr(info, data, compress_type=ZIP_DEFLATED, compresslevel=9)
+            out.writestr(info, data, compress_type=ZIP_STORED)
     return buf.getvalue()
 
 
@@ -67,7 +70,7 @@ def manifest(files, payload, source):
     for header, key in (("runtime.h", "sdk_sha256"), ("onlygram.h", "onlygram_sdk_sha256")):
         require(sha(files["upstream/AdultEnterprise/include/ae/" + header]).upper() == lock[key],
                 "SDK header differs from release: " + header)
-    require(set(lock) == {"provider_sha256", "sdk_sha256", "onlygram_sdk_sha256"} and
+    require(set(lock) == {"provider_sha256", "provider_manifest_sha256", "sdk_sha256", "onlygram_sdk_sha256"} and
             all(re.fullmatch("[A-F0-9]{64}", value) for value in lock.values()), "Invalid AE SDK lock")
     return {"schema": 3, "name": "Work Issues", "version": VERSION, **lock,
             "source_sha256": sha(source).upper(), "host": json.loads(files["tools/host.json"]),
@@ -84,8 +87,8 @@ def folder(parent, name):
 def main():
     require(os.name == "nt", "Use Windows x64, Visual Studio 2022 and the desktop .NET Framework.")
     files = sources()
-    require(("project(WorkIssues VERSION " + VERSION + " ") in files["CMakeLists.txt"].decode("utf8"),
-            "CMake and package versions differ")
+    require(("project(WorkIssues VERSION " + MODULE_VERSION + " ") in files["CMakeLists.txt"].decode("utf8"),
+            "The game module must stay at version 0.5.0")
     output = folder(ROOT, "out")
     dist = output / "release"
     require(not dist.exists(), "Keep your old out/release folder elsewhere before building again.")
@@ -97,11 +100,12 @@ def main():
     subprocess.run(["cmake", "--build", str(native), "--config", "Release", "--target", "WorkIssues",
                     "--parallel", "3"], check=True)
     plugin = (native / "Release/WorkIssues.asi").read_bytes()
+    require(sha(plugin) == MODULE_SHA256, "Unexpected ASI. Check the reference compiler and source snapshot.")
     for symbol in (b"AdultEnterpriseGetApi", b"AdultEnterpriseGetOnlygram", b"WorkIssuesOnlygramV1"):
         require(symbol + b"\0" in plugin, "Missing required interface: " + symbol.decode("ascii"))
     payload = {PAYLOAD[0]: plugin}
     for path in PAYLOAD[1:]:
-        payload[path] = files["config/" + path.removeprefix("mods/WorkIssues/")]
+        payload[path] = files["config/" + path.removeprefix("plugins/WorkIssues/")]
     src = archive({NAME + "-source/" + n: b for n, b in files.items()})
     meta = manifest(files, payload, src)
     shared = {k: b for k, b in files.items()

@@ -18,20 +18,21 @@ namespace WorkIssues.Setup
         internal const int Plugin = 0, Settings = 1, English = 2, Portuguese = 3, State = 4;
         internal const string History = "WorkIssues.backup";
         internal const string Pending = History + "/pending.json";
-        internal const string ModDir = "mods/WorkIssues";
+        internal const string PluginRoot = "plugins";
+        internal const string ModDir = PluginRoot + "/WorkIssues";
         internal const string Locales = ModDir + "/locales";
         internal static readonly string[] Paths = {
-            "mods/WorkIssues.asi", ModDir + "/WorkIssues.ini",
+            PluginRoot + "/WorkIssues.asi", ModDir + "/WorkIssues.ini",
             Locales + "/en.ini", Locales + "/pt-BR.ini", History + "/active.json"
         };
         internal static readonly string[] Archived = {
             "WorkIssues.bin", "WorkIssues.ini", "en.ini", "pt-BR.ini", "state.json"
         };
-        internal static readonly string[] Dependencies = {"vise_core.dll", "ViceHook.dll", "xinput1_4.dll"};
+        internal static readonly string[] Dependencies = {"vise_core.dll", "ViceHook.dll", "xinput1_4.dll", "vise-bundle.json"};
         internal static readonly int[] WriteOrder = {Settings, English, Portuguese, Plugin, State};
         internal static readonly int[] RemoveOrder = {Plugin, Portuguese, English, Settings, State};
         internal static string DefaultRunner => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VODKA");
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "larp-more-better");
         internal static string Id() => Guid.NewGuid().ToString("N");
         internal static string Time() => DateTime.UtcNow.ToString("o");
         internal static bool ValidId(string id) => id != null && Regex.IsMatch(id, @"\A[a-f0-9]{32}\z");
@@ -129,6 +130,7 @@ namespace WorkIssues.Setup
         public string sdk_sha256 { get; set; }
         public string onlygram_sdk_sha256 { get; set; }
         public string provider_sha256 { get; set; }
+        public string provider_manifest_sha256 { get; set; }
         public Dictionary<string,string> host { get; set; }
         public Entry[] files { get; set; }
     }
@@ -147,11 +149,13 @@ namespace WorkIssues.Setup
         public int schema { get; set; }
         public string id { get; set; }
         public string version { get; set; }
+        public string plugins_dir { get; set; }
         public string installed { get; set; }
         public string updated { get; set; }
         public string sdk_sha256 { get; set; }
         public string onlygram_sdk_sha256 { get; set; }
         public string provider_sha256 { get; set; }
+        public string provider_manifest_sha256 { get; set; }
         public Entry[] files { get; set; }
         public string previous { get; set; }
         public string previousDigest { get; set; }
@@ -164,9 +168,10 @@ namespace WorkIssues.Setup
         internal static Receipt Parse(byte[] bytes)
         {
             var state = Codec.Read<Receipt>(bytes,"active.json");
-            if (state.schema>=1 && state.schema<=4)
+            if (state.schema>=1 && state.schema<9)
                 throw new InvalidDataException("An earlier version of Work Issues is installed here. Use that version's installer to remove it before upgrading.");
-            if (state.schema!=5 || !Layout.ValidId(state.id) || !Layout.ValidHash(state.sdk_sha256) ||
+            if (state.schema!=9 || String.IsNullOrEmpty(state.plugins_dir) || !Layout.ValidHash(state.provider_manifest_sha256) ||
+                !Layout.ValidId(state.id) || !Layout.ValidHash(state.sdk_sha256) ||
                 !Layout.ValidHash(state.onlygram_sdk_sha256) || !Layout.ValidHash(state.provider_sha256) ||
                 (state.previous==null)!=(state.previousDigest==null) || (state.previous!=null &&
                 (!Layout.ValidId(state.previous) || !Layout.ValidHash(state.previousDigest))))
@@ -218,14 +223,14 @@ namespace WorkIssues.Setup
         }
         internal static void CheckHost(Dictionary<string,string> host)
         {
-            if (host == null || Layout.Dependencies.Any(name => !host.ContainsKey(name) ||
+            if (host == null || host.Count!=Layout.Dependencies.Length || Layout.Dependencies.Any(name => !host.ContainsKey(name) ||
                 !Layout.ValidHash(host[name]))) throw Layout.InvalidManifest();
         }
         internal Release(Manifest metadata, byte[][] data)
         {
             Meta = metadata;
             Bytes = data;
-            if (Meta.schema != 3 || Meta.name != "Work Issues" || !Layout.ValidHash(Meta.sdk_sha256) ||
+            if (Meta.schema != 3 || !Layout.ValidHash(Meta.provider_manifest_sha256) || Meta.name != "Work Issues" || !Layout.ValidHash(Meta.sdk_sha256) ||
                 !Layout.ValidHash(Meta.onlygram_sdk_sha256) || !Layout.ValidHash(Meta.provider_sha256) ||
                 data.Length != Layout.State) throw Layout.InvalidManifest();
             Version = Layout.VersionOf(Meta.version);
