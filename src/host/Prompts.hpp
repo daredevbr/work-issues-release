@@ -11,6 +11,7 @@ struct Option { int value; std::string label; };
 class Prompts {
 public:
     explicit Prompts(UI& ui,bool diagnostics) : ui_(ui), diagnostics_(diagnostics) {}
+    static bool focused();
     void clear();
     // A native group may consume a held button before group_poll reports it.
     // Do not even register a new group until the previous input is neutral.
@@ -19,7 +20,9 @@ public:
     int choices(std::initializer_list<Option> items,bool conversation=false);
     bool failed() const { return failed_; }
     bool showing() const { return single_ || group_; }
+    bool choosing() const { return group_!=0; }
 private:
+    static bool keyboardAction();
     bool awaitingRelease();
     UI& ui_;
     u32 group_{},single_{},retryMs_{};

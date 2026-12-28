@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Windows.Forms;
 
@@ -20,7 +22,7 @@ namespace WorkIssues.Setup
             for (int n=0;n<args.Length;n+=2)
             {
                 if (n+1==args.Length || String.IsNullOrWhiteSpace(args[n+1]))
-                    throw new InvalidDataException("Missing argument.");
+                    throw new InvalidDataException("Falta um argumento.");
                 string value=args[n+1];
                 ActionName parsed;
                 if (args[n]=="--runner" && root==null) root=value;
@@ -29,19 +31,50 @@ namespace WorkIssues.Setup
                          Enum.TryParse(value,true,out parsed) && Enum.IsDefined(typeof(ActionName),parsed) &&
                          String.Equals(parsed.ToString(),value,StringComparison.OrdinalIgnoreCase))
                     action=parsed;
-                else throw new InvalidDataException("Invalid or repeated option. Use --action Status, Check, Install, Update, Repair, Rollback, Remove, Recover or RestoreSettings. Use --runner to select the LARP folder or its bin folder.");
+                else throw new InvalidDataException("Argumento inválido ou repetido. Use --action Status, Check, Install, Update, Repair, Rollback, Remove, Recover ou RestoreSettings. Use --runner para indicar a raiz do VODKA ou a pasta do LARP (raiz ou bin).");
             }
             if (preferences!=null && action!=ActionName.Install && action!=ActionName.RestoreSettings)
-                throw new InvalidDataException("Use --settings-from with --action Install or RestoreSettings.");
-            if (root==null) root=Layout.DefaultRunner;
+                throw new InvalidDataException("Use --settings-from com --action Install ou RestoreSettings.");
+            if (root==null && action.HasValue)
+            {
+                if (action!=ActionName.Status && action!=ActionName.Check)
+                    throw new InvalidDataException("Informe --runner com a pasta do LARP ou VODKA antes de alterar arquivos.");
+                root=Layout.DefaultRunner;
+            }
             return action;
+        }
+
+        // Only even positions name options. In particular "--lang" is a valid
+        // literal file or directory name when it is the value of another option.
+        internal static string[] LanguageArgs(string[] args, ref bool? portuguese)
+        {
+            var rest=new List<string>();
+            for (int n=0;n<args.Length;n+=2)
+            {
+                if (args[n]!="--lang")
+                {
+                    rest.Add(args[n]);
+                    if (n+1<args.Length) rest.Add(args[n+1]);
+                    continue;
+                }
+                string value=n+1<args.Length ? args[n+1] : "";
+                if (portuguese==null && String.Equals(value,"en",StringComparison.OrdinalIgnoreCase))
+                    portuguese=false;
+                else if (portuguese==null && String.Equals(value,"pt-BR",StringComparison.OrdinalIgnoreCase))
+                    portuguese=true;
+                else throw new InvalidDataException("Use --lang en ou --lang pt-BR uma única vez.");
+            }
+            return rest.ToArray();
         }
 
         [STAThread]
         private static int Main(string[] args)
         {
+            bool? portuguese=null;
+            bool gui=args.Length==0;
             try
             {
+                args=LanguageArgs(args,ref portuguese);
                 if (args.Length==2 && args[0]=="--export-source")
                 {
                     var source=Release.Embedded();
@@ -51,23 +84,35 @@ namespace WorkIssues.Setup
                 }
                 string root,preferences;
                 var action=Parse(args,out root,out preferences);
+                gui=!action.HasValue;
                 var release=Release.Embedded();
                 if (action.HasValue)
                 {
                     var manager=new Manager(new Runner(root),release);
-                    Print(Console.OpenStandardOutput(),manager.Execute(action.Value,preferences));
+                    string result=manager.Execute(action.Value,preferences);
+                    Print(Console.OpenStandardOutput(),portuguese.HasValue ? SetupText.Message(result,portuguese.Value) : result);
                     return 0;
                 }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new Window(root,release));
+                Application.Run(new Window(root,release,0,portuguese));
                 return 0;
             }
             catch (Exception error)
             {
-                if (args.Length==0)
-                    MessageBox.Show(error.Message,"Work Issues",MessageBoxButtons.OK,MessageBoxIcon.Error);
-                else Print(Console.OpenStandardError(),error.Message);
+                if (gui)
+                {
+                    bool pt=portuguese ?? SetupText.ForSystem(CultureInfo.CurrentUICulture);
+                    SetupDialogs.Warn(null,SetupText.Message(SetupText.Failure(error),pt),pt);
+                }
+                else
+                {
+                    // Old invocations, including file-system errors, keep the original text.
+                    string message=portuguese.HasValue ? SetupText.Message(SetupText.Failure(error),portuguese.Value) : error.Message;
+                    if (portuguese==null && error.Message.StartsWith("Use --lang ",StringComparison.Ordinal))
+                        message+="\r\n"+SetupText.Message(error.Message,false);
+                    Print(Console.OpenStandardError(),message);
+                }
                 return 1;
             }
         }

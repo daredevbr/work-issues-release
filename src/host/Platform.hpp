@@ -44,8 +44,15 @@ struct Wallet {
     bool add(Money amount) const { return deposit && deposit(0,amount)!=FALSE; }
 };
 
+enum class PhoneState : int { Unavailable=-1, Closed=0, Open=1 };
+
 class Services {
 public:
+    // The wardrobe state machine samples these on the script fiber. Keeping
+    // the native boundary here lets the same code run against recorded frames.
+    static bool wearerAlive(Person actor);
+    static bool wearerReady(Person actor);
+    static void outfitLog(const std::string& message);
     UI ui{};
     Wallet wallet{};
     u32 (*subtitle)(const char*,int){};
@@ -54,8 +61,9 @@ public:
     bool store(u64 generation,const Save& s) const;
     std::optional<Introduction> introduction(u64 generation) const;
     bool storeIntroduction(u64 generation,Introduction value) const;
-    std::optional<Career> career(u64 generation) const;
-    bool storeCareer(u64 generation,const Career& career) const;
+    void subscribeJobs() const;
+    std::optional<Profession> profession(u64 generation,bool& legacy) const;
+    bool storeProfession(u64 generation,const Profession& state) const;
     std::optional<WorkPreferences> options(u64 generation) const;
     bool storeOptions(u64 generation,const WorkPreferences& options) const;
     u32 lastLook(u64 generation) const;
@@ -63,7 +71,15 @@ public:
     bool notice(int type,const std::string& title,const std::string& body,
                 float seconds=4.0f,u64 icon=0) const;
     void say(const std::string& line,int ms=3200) const;
-    bool phoneOpen() const;
+    // The VISE UI returns a message id but no visible-until query. Track
+    // successful WI submissions locally, without cancelling anyone's HUD.
+    void advanceMessages(u32 dt) { messageMs_=messageMs_>dt?messageMs_-dt:0; }
+    bool messageActive() const { return messageMs_!=0; }
+    void clearMessageClock() { messageMs_=0; }
+    PhoneState phoneState() const;
     bool mission() const;
+private:
+    mutable u32 messageMs_{};
+    void messageFor(u32 ms) const { if (ms>messageMs_) messageMs_=ms; }
 };
 }

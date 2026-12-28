@@ -37,6 +37,9 @@ u32 mapKind(Activity kind) {
     case Activity::Group: return AE_FLOOR;
     case Activity::Pole: return AE_POLE;
     case Activity::Private: return AE_SEATED;
+#ifdef WI_HAS_PAIR_DANCE
+    case Activity::Pair: return AE_PAIR_DANCE;
+#endif
     default: return 0;
     }
 }
@@ -48,17 +51,24 @@ bool offersPole(const club::Layout& site,Point player,const Census& people) {
 std::vector<AeActor> permitted(Activity kind,const Census& people,Person player,Person guest) {
     std::vector<AeActor> allowed;
     for (const auto& p:people) {
-        if (!p.who || p.who==player || p.who==guest) continue;
-        if ((kind==Activity::Private && p.canYield) || (kind==Activity::Pole && p.stageRegular))
-            allowed.push_back(actor(p.who));
+        if (!(kind==Activity::Private && p.canYield) && !(kind==Activity::Pole && p.stageRegular)) continue;
+        const auto who=actor(p.who);
+        if (!eligibleOccupant(who,actor(player),actor(guest))) continue;
+        // A second observation of one reference may revoke permission or
+        // carry a different model. Never pick a winner by traversal order.
+        if (std::any_of(people.begin(),people.end(),[&](const Nearby& other) {
+            return &other!=&p && sameReference(who,actor(other.who));
+        })) continue;
+        allowed.push_back(who);
     }
     return allowed;
 }
 Offer::Offer(const club::Layout& site,Activity kind,Person player,Person guest,
-             Pose origin,const Census& people,u32 threshold)
+             Pose origin,const Census& people,u32 threshold,const std::optional<club::DanceSpot>& spot)
     : occupants_(permitted(kind,people,player,guest)) {
     header_.size=sizeof(header_);
     if (!player || bool(guest)!=needsCustomer(kind) || player==guest) return;
+    if ((kind==Activity::Pair)!=spot.has_value()) return;
     header_.player=actor(player);
     header_.guest=actor(guest);
     header_.kind=mapKind(kind);
@@ -66,6 +76,20 @@ Offer::Offer(const club::Layout& site,Activity kind,Person player,Person guest,
     // IDs are stable within an activity, including the two recesses with a
     // shared room key. Never derive identity from a filtered list index.
     auto id=[&](size_t index){ return (u32(site.id)<<16) | (header_.kind<<8) | u32(index+1); };
+    if (kind==Activity::Pair) {
+        if (!header_.kind || !people.empty() || threshold || (player.a==guest.a && player.b==guest.b)) return;
+        const auto& f=spot->floor;
+        const auto fresh=club::matchFloor(site,{&f,1},f.room,f.room,origin.at,spot->guest);
+        if (!fresh) return;
+        AePlace dest{};
+        dest.id=id(f.index-1);
+        dest.roomKey=f.room;
+        dest.anchor.at=point(fresh->middle);
+        dest.floorZ=f.floorZ;
+        bounds(dest,f.area);
+        places_.push_back(dest);
+        return;
+    }
     if (kind==Activity::Extra) {
         for (size_t i=0;i<site.rooms.size();++i) {
             const auto& room=site.rooms[i];
@@ -137,6 +161,9 @@ bool Offer::valid() const {
     if (!header_.kind || occupants_.size()>AE_MAX_OCCUPANTS ||
         places_.size()>AE_MAX_PLACES || steps_.size()>AE_MAX_STEPS) return false;
     if (header_.kind==AE_HUG || header_.kind==AE_KISS) return true;
+#ifdef WI_HAS_PAIR_DANCE
+    if (header_.kind==AE_PAIR_DANCE) return places_.size()==1 && steps_.empty() && occupants_.empty();
+#endif
     return !places_.empty() && (header_.kind==AE_EXTRA || !steps_.empty());
 }
 AeRequest Offer::request() const & {
@@ -145,9 +172,9 @@ AeRequest Offer::request() const & {
     out.placeCount=u32(places_.size());
     out.places=places_.data();
     out.stepCount=u32(steps_.size());
-    out.steps=steps_.data();
+    out.steps=steps_.empty()?nullptr:steps_.data();
     out.occupantCount=u32(occupants_.size());
-    out.occupants=occupants_.data();
+    out.occupants=occupants_.empty()?nullptr:occupants_.data();
     return out;
 }
 }

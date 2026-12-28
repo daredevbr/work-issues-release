@@ -1,0 +1,8 @@
+{
+  "version": "0.6.0",
+  "sdkSha256": "9ffdeeef4302443c37ca0bbe734829a4f33df9ab0a216d12a17a0e8571f42357",
+  "onlygramSdkSha256": "cf927ef4650ff85f67cde0c5091f34a0cc9301ab6e61051c238c7a58d702f4d2",
+  "pairDanceSdkSha256": "508fde279e38c75cc2614bb91d3680fd26d7c98ab768f72ee9815fe63c99a116",
+  "sha256": "bdae303a34edc2379915a93dce6de7d8f8bef632fcb8509bb361a8bbde9cf6d6",
+  "manifestSha256": "a942883c5ccc8762fc174c4000663e286a22ae0782461123eda43e6aa8f8ca98"
+}

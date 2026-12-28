@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -16,8 +17,20 @@ namespace WorkIssues.Setup
         private readonly Release release;
         private readonly float scale;
         private readonly Panel page;
-        private readonly Label destination,location,headline,copy,installed,previous,notice;
-        private readonly SetupButton primary,undo,remove,backup;
+        private readonly Label destination,location,headline,copy,installed,previous,notice,detected;
+        private readonly SetupButton primary,undo,remove,backup,source,browse,usual,details,guide;
+        private readonly Label subtitle,language,folder,installedTitle,packageTitle,previousTitle;
+        private readonly RadioButton portuguese,english;
+        private bool pt,applying;
+        private string result;
+        private string T(string br,string en) => pt ? br : en;
+        private string M(string raw) => SetupText.Message(raw,pt);
+        internal string DetailsText => M(lastResult)+report;
+        internal bool Portuguese
+        {
+            get { return pt; }
+            set { (value ? portuguese : english).Checked=true; }
+        }
         private readonly ToolTip hint = new ToolTip { AutoPopDelay=15000, InitialDelay=350 };
         private string root,report="",lastResult="";
         private bool busy;
@@ -29,11 +42,11 @@ namespace WorkIssues.Setup
         private Font Face(float size, bool bold=false) => new Font(bold?"Segoe UI Semibold":"Segoe UI",
             size*scale,FontStyle.Regular,GraphicsUnit.Pixel);
 
-        internal Window(string path,Release package, float scaleForTest=0)
+        internal Window(string path,Release package, float scaleForTest=0,bool? startPortuguese=null)
         {
             root=path; release=package;
             using (var g=CreateGraphics()) scale=scaleForTest>0 ? scaleForTest : g.DpiX/96f;
-            Text="Work Issues  •  Setup";
+            pt=startPortuguese ?? SetupText.ForSystem(CultureInfo.CurrentUICulture);
             AutoScaleMode=AutoScaleMode.None;
             FormBorderStyle=FormBorderStyle.FixedSingle;
             MaximizeBox=false;
@@ -50,48 +63,108 @@ namespace WorkIssues.Setup
             Controls.Add(page);
             page.Paint+=Background;
 
-            LabelAt("Work Issues",99,17,286,41,29,Palette.Bright,true);
-            LabelAt("Setup & maintenance",101,55,285,23,15,Palette.Muted);
-            var source=ButtonAt("Source code",410,27,145,42,SaveSource);
-            hint.SetToolTip(source,"Save the source code and SDK headers used for this build.");
-            LabelAt("VERSION   " + release.Meta.version,565,27,178,40,14,Palette.Pink,true,ContentAlignment.MiddleRight);
-            LabelAt("LARP FOLDER  /  MORE BETTER",32,104,400,23,13,Palette.Muted,true);
-            location=LabelAt("",45,139,472,38,15,Palette.Bright);
+            LabelAt("Work Issues",99,12,201,42,29,Palette.Bright,true);
+            subtitle=LabelAt("",101,55,214,23,15,Palette.Muted);
+            language=LabelAt("",333,11,232,20,12,Palette.Muted,true);
+            portuguese=LanguageAt("Português (Brasil)",331,148,pt);
+            english=LanguageAt("English",483,88,!pt);
+            source=ButtonAt("",600,27,146,42,SaveSource);
+            folder=LabelAt("",32,104,450,23,13,Palette.Muted,true);
+            detected=LabelAt("",484,104,261,23,13,Palette.Pink,true,ContentAlignment.MiddleRight);
+            detected.AutoEllipsis=true;
+            location=LabelAt("",45,139,423,38,15,Palette.Bright);
             location.AutoEllipsis=true;
-            destination=LabelAt("",33,186,712,23,13,Palette.Muted);
+            destination=LabelAt("",33,183,712,21,13,Palette.Muted);
             destination.AutoEllipsis=true;
-            ButtonAt("Browse…",540,135,112,46,Choose);
-            ButtonAt("Default",658,135,88,46,async ()=>await SelectPath(Paths.DefaultRunner));
+            browse=ButtonAt("",482,135,110,46,async ()=>await Choose());
+            usual=ButtonAt("",600,135,146,46,async ()=>await SelectPath(Paths.DefaultRunner));
 
-            headline=LabelAt("Checking your files…",71,216,650,34,22,Palette.Bright,true);
+            headline=LabelAt("",71,216,650,34,22,Palette.Bright,true);
             copy=LabelAt("",52,258,672,61,16,Palette.Muted,false,ContentAlignment.TopLeft);
-            LabelAt("INSTALLED",52,338,195,22,12,Palette.Muted,true);
-            LabelAt("THIS PACKAGE",283,338,198,22,12,Palette.Muted,true);
-            LabelAt("PREVIOUS VERSION",512,338,205,22,12,Palette.Muted,true);
+            installedTitle=LabelAt("",52,338,195,22,12,Palette.Muted,true);
+            packageTitle=LabelAt("",283,338,198,22,12,Palette.Muted,true);
+            previousTitle=LabelAt("",512,338,205,22,12,Palette.Muted,true);
             installed=LabelAt("—",52,360,195,32,19,Palette.Bright,true);
             LabelAt(package.Meta.version,283,360,197,32,19,Palette.Bright,true);
             previous=LabelAt("—",512,360,202,32,19,Palette.Bright,true);
             notice=LabelAt("",33,420,712,43,14,Palette.Muted,false,ContentAlignment.TopLeft);
             notice.AutoEllipsis=true;
-            ButtonAt("Details",30,488,96,46,()=>ShowDocument("Installation details",lastResult+report));
-            ButtonAt("Guide",131,488,66,46,()=>ShowDocument("Guide and credits",
-                Codec.Utf8.GetString(Codec.Resource("wi.guide"))+"\r\n\r\n"+
-                Codec.Utf8.GetString(Codec.Resource("wi.notice"))+"\r\n\r\n"+
-                Codec.Utf8.GetString(Codec.Resource("wi.license"))+"\r\n\r\n"+
-                Codec.Utf8.GetString(Codec.Resource("wi.license.vise"))+"\r\n\r\n"+
-                Codec.Utf8.GetString(Codec.Resource("wi.license.kerosene"))));
+            details=ButtonAt("",30,488,96,46,()=>ShowDocument(T("Detalhes da instalação","Installation details"),DetailsText));
+            guide=ButtonAt("",131,488,66,46,()=>Present(()=>ShowDocument(T("Guia e créditos","Guide and credits"),GuideText)));
             backup=ButtonAt("Backup",202,488,86,46,OpenBackup);
-            remove=ButtonAt("Remove",294,488,99,46,async ()=>await Apply(ActionName.Remove));
+            remove=ButtonAt("",294,488,99,46,async ()=>await Apply(ActionName.Remove));
             remove.Danger=true;
-            undo=ButtonAt("Roll back",399,488,147,46,async ()=>await Apply(ActionName.Rollback));
-            primary=ButtonAt("Check",552,488,194,46,async ()=>await Apply(inventory.Suggested));
+            undo=ButtonAt("",399,488,147,46,async ()=>await Apply(ActionName.Rollback));
+            primary=ButtonAt("",552,488,194,46,async ()=>await Apply(inventory.Running?ActionName.Check:inventory.Suggested));
             primary.Primary=true;
+            portuguese.CheckedChanged+=SwitchLanguage;
+            english.CheckedChanged+=SwitchLanguage;
             Shown+=async (s,e)=>await RefreshState();
             FormClosing+=(s,e)=>{ if (busy) e.Cancel=true; };
-            FormClosed+=(s,e)=>hint.Dispose();
-            ShowPath();
+            Disposed+=(s,e)=>hint.Dispose();
             SetBusy(true);
+            Localize();
         }
+
+        private RadioButton LanguageAt(string text,int x,int width,bool selected)
+        {
+            var button=new RadioButton { Text=text,Bounds=Rect(x,35,width,36),Font=Face(14,true),
+                UseVisualStyleBackColor=false,Checked=selected,Appearance=Appearance.Button,FlatStyle=FlatStyle.Flat,
+                TextAlign=ContentAlignment.MiddleCenter,Cursor=Cursors.Hand,AutoSize=false,UseMnemonic=false };
+            button.FlatAppearance.BorderColor=Palette.Edge;
+            page.Controls.Add(button);
+            return button;
+        }
+
+        private void SwitchLanguage(object sender,EventArgs args)
+        {
+            var button=(RadioButton)sender;
+            if (!button.Checked) return;
+            pt=button==portuguese;
+            Localize();
+        }
+
+        // A language switch only renders the retained snapshot. Inspection,
+        // selection, confirmation and writing stay on their original action paths.
+        private void Localize()
+        {
+            page.SuspendLayout();
+            foreach (var button in new[]{portuguese,english}) {
+                button.BackColor=button.Checked ? Palette.Pink : Palette.Panel;
+                button.ForeColor=button.Checked ? Palette.Background : Palette.Bright;
+                button.FlatAppearance.CheckedBackColor=Palette.Pink;
+                button.FlatAppearance.MouseOverBackColor=ControlPaint.Light(button.BackColor,.12f);
+                button.FlatAppearance.MouseDownBackColor=button.BackColor;
+            }
+            Text="Work Issues "+release.Meta.version+"  •  "+T("Gerenciador para LARP e VODKA","Setup for LARP and VODKA");
+            subtitle.Text=T("Gerenciador de instalação","Installation manager");
+            language.Text=T("IDIOMA DO INSTALADOR","INSTALLER LANGUAGE");
+            source.Text=T("Código-fonte","Source code");
+            hint.SetToolTip(source,T("Salvar o código desta versão e os cabeçalhos públicos usados na compilação.",
+                "Save the source for this version and the public headers used to build it."));
+            folder.Text=T("PASTA DO LARP  /  MORE BETTER  /  VODKA","LARP  /  MORE BETTER  /  VODKA FOLDER");
+            browse.Text=T("Escolher…","Browse…");
+            usual.Text=T("Padrão do LMB","LMB default");
+            installedTitle.Text=T("INSTALADA","INSTALLED");
+            packageTitle.Text=T("NESTE PACOTE","IN THIS PACKAGE");
+            previousTitle.Text=T("VERSÃO ANTERIOR","PREVIOUS VERSION");
+            details.Text=T("Detalhes","Details");
+            guide.Text=T("Guia","Guide");
+            remove.Text=T("Remover","Remove");
+            undo.Text=T("Voltar à anterior","Roll back");
+            ShowPath();
+            if (inventory!=null) Render(inventory);
+            if (busy) RenderBusy();
+            page.ResumeLayout();
+            page.Invalidate(true);
+        }
+
+        private static string Resource(string key) => Codec.Utf8.GetString(Codec.Resource(key));
+        internal string GuideText => String.Join("\r\n\r\n",new[]{
+            Resource(T("wi.guide","wi.guide.en")),Resource(T("wi.notice.pt","wi.notice")),
+            T("Licenças originais em inglês","Original licenses in English"),
+            Resource("wi.license"),Resource("wi.license.vise"),Resource("wi.license.kerosene")
+        });
         private Label LabelAt(string text,int x,int y,int w,int h,float font,Color ink,bool bold=false,
                               ContentAlignment align=ContentAlignment.MiddleLeft)
         {
@@ -115,8 +188,8 @@ namespace WorkIssues.Setup
             g.TranslateTransform(D(32),D(22));
             Palette.Mark(g,D(56));
             g.Restore(saved);
-            Palette.PaintBox(g,Rect(31,136,502,43),D(8),Palette.Panel,Palette.Edge);
-            Palette.PaintBox(g,Rect(31,199,714,205),D(14),Palette.Panel,Palette.Edge);
+            Palette.PaintBox(g,Rect(31,136,442,43),D(8),Palette.Panel,Palette.Edge);
+            Palette.PaintBox(g,Rect(31,209,714,195),D(14),Palette.Panel,Palette.Edge);
             using (var brush=new SolidBrush(dot)) g.FillEllipse(brush,Rect(52,228,11,11));
             using (var line=new Pen(Palette.Edge))
             {
@@ -129,16 +202,25 @@ namespace WorkIssues.Setup
         }
         private void ShowPath()
         {
-            location.Text=root;
+            location.Text=root ?? T("Nenhuma pasta selecionada","No folder selected");
             hint.SetToolTip(location,root);
         }
-        private async void Choose()
+        private void Present(Action action)
         {
-            using (var dialog=new FolderBrowserDialog {Description="Choose the folder that contains larp.exe or bin/larp.exe.",
-                SelectedPath=Directory.Exists(root)?root:"",ShowNewFolderButton=false})
-            {
-                if (dialog.ShowDialog(this)==DialogResult.OK) await SelectPath(dialog.SelectedPath);
-            }
+            try { action(); }
+            catch (Exception error) { SetupDialogs.Warn(this,M(SetupText.Failure(error)),pt); }
+        }
+        private async Task Choose()
+        {
+            string selected=null;
+            Present(()=>{
+                using (var dialog=new FolderBrowserDialog {
+                    Description=T("Selecione a raiz do VODKA ou a pasta do LARP (raiz ou bin).",
+                        "Select the VODKA root or the LARP folder (root or bin)."),
+                    SelectedPath=Directory.Exists(root)?root:"",ShowNewFolderButton=false})
+                    if (dialog.ShowDialog(this)==DialogResult.OK) selected=dialog.SelectedPath;
+            });
+            if (selected!=null) await SelectPath(selected);
         }
         private async Task SelectPath(string path)
         {
@@ -149,22 +231,22 @@ namespace WorkIssues.Setup
         }
         private void SaveSource()
         {
-            using (var dialog=new SaveFileDialog {
-                Title="Save the source code for this version", FileName=release.SourceName,
-                Filter="ZIP archive (*.zip)|*.zip", DefaultExt="zip", AddExtension=true,
-                OverwritePrompt=false, RestoreDirectory=true, CheckPathExists=true })
-            {
-                if (dialog.ShowDialog(this)!=DialogResult.OK) return;
-                try
+            try {
+                using (var dialog=new SaveFileDialog {
+                    Title=T("Salvar o código-fonte desta versão","Save the source code for this version"), FileName=release.SourceName,
+                    Filter=T("Arquivo ZIP (*.zip)|*.zip","ZIP archive (*.zip)|*.zip"), DefaultExt="zip", AddExtension=true,
+                    OverwritePrompt=false, RestoreDirectory=true, CheckPathExists=true })
                 {
+                    if (dialog.ShowDialog(this)!=DialogResult.OK) return;
                     release.ExportSource(dialog.FileName);
-                    ShowDocument("Source code saved","Work Issues "+release.Meta.version+
+                    ShowDocument(T("Código-fonte salvo","Source code saved"),"Work Issues "+release.Meta.version+
                         "  •  GPL-3.0-only\r\n\r\n"+dialog.FileName+
                         "\r\n\r\nSHA-256\r\n"+release.Meta.source_sha256+
-                        "\r\n\r\nSee BUILD.md in the ZIP to compile the mod. Players only need the installer.");
+                        "\r\n\r\n"+T("Consulte README.md dentro do ZIP para compilar. Para jogar, basta usar o instalador.",
+                            "See README.md in the ZIP for build instructions. To play, just use the installer."));
                 }
-                catch (Exception e) { ShowDocument("Source code",e.Message); }
             }
+            catch (Exception e) { ShowDocument(T("Código-fonte","Source code"),M(SetupText.Failure(e))); }
         }
         private void OpenBackup()
         {
@@ -172,9 +254,9 @@ namespace WorkIssues.Setup
             {
                 string path=new Runner(root).Resolve(Paths.History);
                 if (Directory.Exists(path)) Process.Start(new ProcessStartInfo(path){UseShellExecute=true});
-                else ShowDocument("Backup","Your backup will be created during setup.");
+                else ShowDocument("Backup",T("O backup será criado durante a instalação.","Setup will create the backup during installation."));
             }
-            catch (Exception e) { ShowDocument("Backup",e.Message); }
+            catch (Exception e) { ShowDocument("Backup",M(SetupText.Failure(e))); }
         }
         private void ShowDocument(string title,string document)
         {
@@ -196,156 +278,220 @@ namespace WorkIssues.Setup
         private void SetBusy(bool value)
         {
             busy=value;
-            page.Enabled=!value;
-            UseWaitCursor=value;
-            if (value) { dot=Palette.Muted; page.Invalidate(); }
+            foreach (var button in page.Controls.OfType<SetupButton>()) button.Enabled=!value;
+            if (value) RenderBusy();
+        }
+        private void RenderBusy()
+        {
+            dot=Palette.Muted;
+            headline.Text=applying ? T("Conferindo e aplicando arquivos…","Checking and applying files…")
+                : T("Conferindo arquivos…","Checking files…");
+            copy.Text=applying ? T("Aguarde a conclusão antes de abrir o jogo.","Wait until setup finishes before starting the game.") : "";
+            primary.Text=T("Aguarde…","Please wait…");
+            hint.SetToolTip(copy,copy.Text);
+            page.Invalidate();
         }
         private async Task RefreshState(string result=null)
         {
             SetBusy(true);
+            if (String.IsNullOrEmpty(root))
+            {
+                Display(new Inventory());
+                return;
+            }
             Inventory scan;
             try { scan=await Task.Run(()=>new Manager(new Runner(root),release).Inspect()); }
-            catch (Exception ex) { scan=new Inventory { Problem=ex.Message }; }
+            catch (Exception ex) { scan=new Inventory { Problem=SetupText.Failure(ex) }; }
             Display(scan,result);
         }
 
         internal void Display(Inventory view,string result=null)
         {
             inventory=view;
-            destination.Text=view.Destination==null ? "" : "Install folder   "+view.Destination;
+            this.result=result;
+            applying=false;
+            SetBusy(false);
+            Render(view);
+        }
+
+        private void Render(Inventory view)
+        {
+            detected.Text=view.Family==null ? "WI "+release.Meta.version :
+                "VISE "+(view.HostVersion ?? T("• versão não informada","• version not reported"));
+            hint.SetToolTip(detected,detected.Text);
+            destination.Text=view.Destination==null ? "" : T("Destino   ","Destination   ")+view.Destination;
             hint.SetToolTip(destination,destination.Text);
-            report="LARP folder  " + root + "\r\nPackage  " + release.Meta.version + "\r\n\r\n" + view.Summary();
+            report=T("Pasta selecionada  ","Selected folder  ")+root+T("\r\nPacote  ","\r\nPackage  ")+
+                release.Meta.version+"\r\n\r\n"+M(view.Summary());
             dot=Palette.Good;
-            installed.Text=view.Version ?? "None";
+            installed.Text=view.Version ?? T("Nenhuma","None");
             previous.Text=view.Previous ?? "—";
-            primary.Text="Check files";
+            primary.Text=T("Conferir arquivos","Check files");
             undo.Visible=view.CanRollBack;
             remove.Visible=view.CanRemove;
             backup.Visible=view.HasHistory;
             string alert=view.Notes.FirstOrDefault(n=>n.Contains("VISF") || n.Contains("LARP_MODS_DIR"));
-            notice.Text=alert ?? "Setup follows plugins_dir in vise.ini. It leaves saves and animation packs alone.";
+            notice.Text=M(HostRead.Advice)+(alert==null ? "" : "\r\n"+M(alert));
             notice.ForeColor=alert==null ? Palette.Muted : Palette.Alert;
-            if (view.Problem!=null)
+            if (String.IsNullOrEmpty(root))
+            {
+                headline.Text=T("Escolha onde instalar","Choose where to install");
+                copy.Text=T("Selecione a pasta que contém vodka.exe ou a pasta do LARP. No More Better, também pode escolher a subpasta bin.",
+                    "Select the folder containing vodka.exe or the LARP folder. For More Better, you can also select the bin subfolder.");
+                primary.Text=T("Escolher pasta","Choose folder");
+                dot=Palette.Muted;
+            }
+            else if (view.Problem!=null)
             {
                 dot=Palette.Alert;
-                headline.Text="Let's check your setup";
-                copy.Text=view.Problem;
-                primary.Text="Check again";
+                headline.Text=T("Confira a instalação","Check your installation");
+                copy.Text=M(view.Problem);
+                primary.Text=T("Verificar de novo","Check again");
             }
             else if (view.Earlier)
             {
                 bool restore=view.Suggested==ActionName.RestoreSettings;
-                headline.Text=restore ? "Settings for "+view.Version+" available" : "Work Issues "+view.Version;
+                headline.Text=restore ? T("Ajustes da "+view.Version+" disponíveis","Settings from "+view.Version+" available")
+                    : "Work Issues "+view.Version;
+                string kit=SetupText.Kit(view.EarlierKit ?? view.Version,pt);
                 copy.Text=restore ?
-                    "You're using the default settings. You can restore all three INI files from the last time you removed this version." :
-                    "Use the "+view.Version+" installer to check or remove this version first. Open Details for information about your settings.";
-                primary.Text=restore ? "Restore settings" : "Check again";
+                    T("Os ajustes atuais são os de fábrica. Você pode recuperar os três INIs da última remoção desta versão.",
+                      "The current settings are the defaults. You can restore the three INI files saved when you last removed this version.") :
+                    T("Use o gerenciador "+kit+" para verificar ou retirar esta versão. Consulte Detalhes para ver os ajustes.",
+                      "Use the "+kit+" installer to check or remove this version. See Details for the settings.");
+                primary.Text=restore ? T("Restaurar ajustes","Restore settings") : T("Verificar de novo","Check again");
             }
             else switch (view.Suggested)
             {
                 case ActionName.Recover:
                     dot=Palette.Alert;
-                    headline.Text="Setup was interrupted";
-                    copy.Text="Choose Recover to go back to the previous state. Leave the backup folder in place until recovery finishes.";
-                    primary.Text="Recover";
+                    headline.Text=T("Uma operação foi interrompida","An operation was interrupted");
+                    copy.Text=T("Use Recuperar para voltar à situação anterior. Mantenha a pasta de backup no lugar até a conclusão.",
+                        "Select Recover to return to the previous state. Keep the backup folder in place until recovery finishes.");
+                    primary.Text=T("Recuperar","Recover");
                     break;
                 case ActionName.Install:
-                    headline.Text="Ready to clock in?";
+                    headline.Text=T("Tudo pronto para instalar","Ready to install");
                     copy.Text=view.SettingsToken!=null ?
-                        "We found saved settings from your last install. You'll get to choose whether to bring them back." :
-                        "Adult Enterprise found. Before playing, choose Verify in AE Animation Manager. Keep legacy copies out of mods.";
-                    primary.Text="Install Work Issues";
+                        T("Encontramos ajustes da instalação anterior. Ao instalar, você poderá escolher se quer mantê-los.",
+                          "We found settings from a previous installation. You can choose whether to keep them when you install.") :
+                        T("O Adult Enterprise foi conferido. Este instalador altera apenas os arquivos do Work Issues e mantém um histórico das alterações.",
+                          "Adult Enterprise verified. Setup changes only Work Issues files and keeps a history of the changes.");
+                    primary.Text=T("Instalar Work Issues","Install Work Issues");
                     break;
                 case ActionName.Update:
-                    headline.Text="Update available";
-                    copy.Text="We'll keep your settings and custom translations. The backup lets you roll back to your current version.";
-                    primary.Text="Update to "+release.Meta.version;
+                    headline.Text=T("Atualização disponível","Update available");
+                    copy.Text=T("Seus ajustes e traduções personalizados serão preservados. Você poderá voltar à versão atual usando o backup desta atualização.",
+                        "Setup will keep your custom settings and translations. You can use the backup from this update to go back to the current version.");
+                    primary.Text=T("Atualizar para ","Update to ")+release.Meta.version;
                     break;
                 case ActionName.Repair:
                     dot=Palette.Alert;
-                    headline.Text="A few files need attention";
-                    copy.Text="Repair restores missing files and updates the installation record. It keeps your existing settings.";
-                    primary.Text="Repair install";
+                    headline.Text=T("A instalação precisa de reparo","Your installation needs repair");
+                    copy.Text=T("O reparo recompõe arquivos ausentes e atualiza o registro de instalação. Os ajustes existentes serão preservados.",
+                        "Repair restores missing files and updates the installation record. Your existing settings will be kept.");
+                    primary.Text=T("Reparar instalação","Repair installation");
                     break;
                 default:
-                    headline.Text="Work Issues is installed";
-                    copy.Text="The mod files check out. Use Verify in AE Animation Manager before playing. Then check Onlygram in free roam.";
+                    headline.Text=T("Work Issues está atualizado","Work Issues is up to date");
+                    copy.Text=T("Arquivos do Work Issues e do Adult Enterprise conferidos. Confira a biblioteca de animações no gerenciador do AE antes de jogar.",
+                        "Work Issues and Adult Enterprise files verified. Check the animation library in the AE manager before playing.");
                     break;
             }
             if (view.Running)
             {
                 dot=Palette.Alert;
-                headline.Text="The game is running";
-                copy.Text="Close the game and LARP, then choose Check again.";
-                primary.Text="Check again";
-                inventory.Suggested=ActionName.Check;
+                headline.Text=T("O jogo está em execução","The game is running");
+                copy.Text=T("Feche o jogo e o launcher. Depois, clique em Verificar de novo.",
+                    "Close the game and the launcher, then select Check again.");
+                primary.Text=T("Verificar de novo","Check again");
                 remove.Visible=undo.Visible=false;
             }
             if (result!=null)
             {
-                notice.Text=result;
+                notice.Text=M(result)+"\r\n"+M(HostRead.Advice);
                 notice.ForeColor=Palette.Good;
             }
             copy.AutoEllipsis=true;
             hint.SetToolTip(copy,copy.Text);
             hint.SetToolTip(notice,notice.Text);
-            SetBusy(false);
             page.Invalidate(true);
         }
+
+        internal string Question(ActionName action)
+        {
+            string ask;
+            switch (action)
+            {
+                case ActionName.Install:
+                    ask=T("Importar os ajustes e textos personalizados do último backup?\n\n"+
+                        "Escolha Sim para manter suas alterações ou Não para usar os padrões desta versão. "+
+                        "Os arquivos originais continuarão no backup.",
+                        "Import your custom settings and text from the last backup?\n\n"+
+                        "Choose Yes to keep your changes or No to use this version’s defaults. "+
+                        "The original files will stay in the backup.");
+                    break;
+                case ActionName.RestoreSettings:
+                    ask=T("Recuperar a configuração e os textos da versão "+inventory.Version+
+                        " na pasta abaixo?\n\nSomente os três INIs de fábrica serão substituídos. "+
+                        "Os módulos e o registro da instalação serão mantidos.",
+                        "Restore settings and text from version "+inventory.Version+
+                        " in the folder below?\n\nOnly the three default INI files will be replaced. "+
+                        "The modules and the installation record will stay in place.");
+                    break;
+                case ActionName.Remove:
+                    ask=T("Remover o Work Issues e manter o Adult Enterprise?\n\nOs ajustes ficarão arquivados no backup.",
+                        "Remove Work Issues and keep Adult Enterprise?\n\nYour settings will be saved in the backup.");
+                    break;
+                case ActionName.Rollback:
+                    ask=T("Voltar à versão "+inventory.Previous+" e aos ajustes anteriores?\n\nOs ajustes de agora serão arquivados no backup.",
+                        "Roll back to version "+inventory.Previous+" and its settings?\n\nYour current settings will be saved in the backup.");
+                    break;
+                default: throw new ArgumentOutOfRangeException(nameof(action));
+            }
+            return ask+"\n\n"+root;
+        }
+
         private async Task Apply(ActionName action)
         {
             if (busy) return;
-            if (action==ActionName.Check) { await RefreshState(inventory.Earlier ? null:"Check complete. Open Details for the results."); return; }
+            if (String.IsNullOrEmpty(root)) { await Choose(); return; }
+            if (action==ActionName.Check) { await RefreshState(inventory.Earlier ? null:"Verificação concluída. Veja os resultados em Detalhes."); return; }
             string settings=null;
             if (action==ActionName.Install && inventory.SettingsToken!=null)
             {
-                var answer=MessageBox.Show(this,
-                    "Keep your settings and custom text from the latest backup?\n\n"+
-                    "Choose Yes to bring them back or No to start with this version's defaults. "+
-                    "Your original files will stay in the backup.\n\n"+root,
-                    "Work Issues",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question);
-                if (answer==DialogResult.Cancel) return;
+                var answer=SetupDialogs.Ask(this,Question(action),pt,true);
+                if (answer!=DialogResult.Yes && answer!=DialogResult.No) return;
                 if (answer==DialogResult.Yes) settings=inventory.SettingsToken;
             }
             if (action==ActionName.RestoreSettings)
             {
-                if (MessageBox.Show(this,
-                    "Restore settings and translations from version "+inventory.Version+
-                    " in the folder below?\n\nThis replaces only the three default INI files. "+
-                    "The installed modules and the installation record will stay intact.\n\n"+root,
-                    "Work Issues",MessageBoxButtons.YesNo,MessageBoxIcon.Question,
-                    MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
+                if (SetupDialogs.Ask(this,Question(action),pt)!=DialogResult.Yes) return;
                 settings=inventory.SettingsToken;
             }
             if (action==ActionName.Remove || action==ActionName.Rollback)
             {
-                string ask=action==ActionName.Remove ?
-                    "Remove Work Issues and keep Adult Enterprise?\n\nYour settings will stay in the backup." :
-                    "Roll back to version "+inventory.Previous+" and its settings?\n\nYour current settings will stay in the backup.";
-                if (MessageBox.Show(this,ask+"\n\n"+root,"Work Issues",MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
+                if (SetupDialogs.Ask(this,Question(action),pt)!=DialogResult.Yes) return;
             }
+            applying=true;
             SetBusy(true);
-            headline.Text="Checking and applying files…";
-            copy.Text="Wait until setup finishes before opening LARP.";
             try
             {
                 string outcome=await Task.Run(()=>{
                     var selected=new Runner(root);
-                    if (!String.Equals(selected.Destination,inventory.Destination,StringComparison.OrdinalIgnoreCase))
-                        throw new IOException("The plugin folder changed. Check the new destination before continuing.");
-                    return new Manager(selected,release).Execute(action,settings);
+                    return new Manager(selected,release).Execute(action,settings,inventory);
                 });
                 lastResult=outcome+"\r\n\r\n";
-                string[] words=outcome.Split(new[]{" Change history"," History"," Settings"," Previous build"},
+                string[] words=outcome.Split(new[]{" Histórico de alterações"," Histórico"," Configurações"," Cópia da versão"},
                     StringSplitOptions.None);
                 await RefreshState(words[0]);
             }
             catch (Exception e)
             {
-                lastResult=e.Message+"\r\n\r\n";
+                var failure=SetupText.Failure(e);
+                lastResult=failure+"\r\n\r\n";
                 await RefreshState();
-                MessageBox.Show(this,e.Message,"Work Issues",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                SetupDialogs.Warn(this,M(failure),pt);
             }
         }
     }

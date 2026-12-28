@@ -23,6 +23,7 @@ public:
     const std::string& operator()(std::string_view key) const;
     bool portuguese() const { return portuguese_; }
     std::string amount(std::string_view key, Money value) const;
+    std::string exhausted(u64 availableAt) const;
     std::string line(std::string_view key, u32 index) const;
 };
 }

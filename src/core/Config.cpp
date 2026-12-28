@@ -90,6 +90,13 @@ Settings loadSettings(const std::filesystem::path& file) {
     s.tipMs=number("TipSeconds",1,600)*1000;
     s.privateFee=number("PrivateFee",1,1000000);
     s.extraFee=number("ExtraFee",1,1000000);
+    const char* const suffixes[]={"Hearts","Nine","Delights"};
+    for (size_t i=0;i<s.clubFees.size();++i) {
+        const auto dance=std::string("PrivateFee")+suffixes[i];
+        const auto extra=std::string("ExtraFee")+suffixes[i];
+        if (entries.contains(dance)) s.clubFees[i].dance=number(dance.c_str(),1,1000000);
+        if (entries.contains(extra)) s.clubFees[i].extra=number(extra.c_str(),1,1000000);
+    }
     s.privateMs=number("PrivateSeconds",10,900)*1000;
     s.minExtraMs=number("MinExtraSeconds",0,3600)*1000;
     s.hugMs=number("HugSeconds",1,60)*1000;
@@ -120,6 +127,21 @@ const std::string& Text::operator()(std::string_view key) const {
 std::string Text::amount(std::string_view key, Money value) const {
     std::string out=(*this)(key);
     if (auto pos=out.find("{cash}"); pos!=out.npos) out.replace(pos,6,"$"+std::to_string(value));
+    return out;
+}
+std::string Text::exhausted(u64 availableAt) const {
+    std::string out=(*this)("exhausted");
+    if (auto pos=out.find("{time}"); pos!=out.npos) {
+        // The story calendar reserves zero. A custom string may omit the hint.
+        std::string hint;
+        if (availableAt) {
+            const auto minute=(availableAt-1)%1440;
+            auto two=[](u64 n){return std::to_string(100+n).substr(1);};
+            hint=" ("+two(minute/60)+":"+two(minute%60)+")";
+        }
+        if (out.size()-6+hint.size()>255) hint.clear();
+        out.replace(pos,6,hint);
+    }
     return out;
 }
 std::string Text::line(std::string_view key, u32 index) const {

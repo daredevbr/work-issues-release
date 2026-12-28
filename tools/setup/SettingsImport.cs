@@ -59,46 +59,52 @@ namespace WorkIssues.Setup
         {
             var ids=token.Split('/');
             if (ids.Length!=2 || !Layout.ValidId(ids[0]) || !Layout.ValidId(ids[1]))
-                throw new InvalidDataException("Separate the installation ID and the removal ID with a slash.");
+                throw new InvalidDataException("Use o identificador da instalação e o da remoção separados por uma barra.");
             string history=Layout.History+"/"+ids[0];
             folder=history+"/changes/"+ids[1];
             var op=Codec.Read<Pending>(runner.Read(folder+"/operation.json"),"operation.json");
-            if ((op.schema!=1 && op.schema!=2 && op.schema!=3 && op.schema!=7) || op.step!=ids[1] || op.session!=ids[0] ||
+            if (op.schema<1 || op.schema>runner.OperationSchema || op.step!=ids[1] || op.session!=ids[0] ||
                 op.operation!="Remove" || !Layout.ValidHash(op.digest) ||
-                op.after==null || op.after.Length<2 || op.after.Last()!=null || (op.schema>=3 && op.after.Any(x=>x!=null)))
+                op.after==null || op.after.Length<2 || op.after.Last()!=null ||
+                (op.schema>=3 && op.after.Any(value=>value!=null)))
                 throw Layout.InvalidManifest();
             before=Codec.Read<Checkpoint>(runner.Verified(folder+"/before.json",op.digest),"before.json");
             if (before.schema!=1 || before.hashes==null || before.hashes.Length<Layout.Paths.Length ||
                 op.after.Length!=before.hashes.Length ||
                 !Layout.ValidHash(before.hashes.Last())) throw Layout.InvalidManifest();
-            var previous=Codec.Read<Receipt>(
-                runner.Verified(folder+"/before/state.json",before.hashes.Last()),"state.json");
+            var raw=runner.Verified(folder+"/before/state.json",before.hashes.Last());
+            var previous=op.schema==Layout.OperationSchema || op.schema==Layout.LegacyOperation
+                ? Receipt.Parse(raw) : Codec.Read<Receipt>(raw,"state.json");
+            if (op.schema>=7)
+            {
+                if (runner.Location==null) throw Layout.InvalidManifest();
+                runner.Match(op.plugins_dir);
+                runner.Match(previous.plugins_dir);
+                if (op.schema==7 || op.schema==8) SettingsReturn.LarpBuild(previous);
+            }
+            else if (op.plugins_dir!=null || previous.plugins_dir!=null) throw Layout.InvalidManifest();
             if (previous.id!=ids[0] || previous.files==null ||
                 previous.files.Length+1!=before.hashes.Length || previous.files.Any(f=>f==null))
                 throw Layout.InvalidManifest();
-            if (op.schema==7)
-            {
-                runner.Location.Match(op.plugins_dir);
-                runner.Location.Match(previous.plugins_dir);
-                if (previous.schema!=9 || previous.version!="0.5.1") throw Layout.InvalidManifest();
-                Layout.ValidateFiles(previous.files);
+            if (op.schema>=4) {
+                if (previous.schema!=op.schema+2) throw Layout.InvalidManifest();
+                if (op.schema==4 || op.schema==5) SettingsReturn.PreviousBuild(previous);
+                if (before.hashes[Layout.Plugin]!=previous.files[Layout.Plugin].sha256)
+                    throw Layout.InvalidManifest();
             }
-            else if (op.schema==3 && (previous.schema!=5 || previous.version!="0.5.0"))
-                throw Layout.InvalidManifest();
-            else if (op.schema<3 && previous.schema>=5) throw Layout.InvalidManifest();
-            if (op.schema>=3 && (previous.files[0].sha256!=before.hashes[0] ||
-                previous.files[0].sha256!="6F0F7AABB7AC7F2C765104A281FFD4593F88E33584456950383EE2ABF0382A8D"))
-                throw Layout.InvalidManifest();
+            if ((op.schema==3 && (previous.schema!=5 || previous.version!="0.5.0")) ||
+                (op.schema<3 && previous.schema>=5)) throw Layout.InvalidManifest();
             return previous;
         }
 
         internal static void Apply(Runner runner,string token,byte[][] target)
         {
-            if (token!=LatestRemoval(runner)) throw new IOException("The latest backup changed. Check again.");
             var previous=ReadRemoval(runner,token,out var folder,out var before);
+            if (previous.schema>=6 && token!=LatestRemoval(runner))
+                throw new IOException("O histórico mudou. Confira os ajustes da última remoção antes de instalar.");
             for (int i=Layout.Settings;i<Layout.State;++i)
             {
-                string key=previous.schema<9 ? Layout.Paths[i].Replace("plugins/","mods/") : Layout.Paths[i];
+                var key=previous.schema>=9 ? Layout.Paths[i] : Layout.Legacy(Layout.Paths[i]);
                 int old=Array.FindIndex(previous.files,f=>f.path==key);
                 if (old<0 || !Layout.ValidHash(previous.files[old].sha256) ||
                     !Layout.ValidHash(before.hashes[old])) throw Layout.InvalidManifest();

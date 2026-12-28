@@ -1,4 +1,5 @@
 """Build the offline Windows UI using Roslyn and the system Framework assemblies."""
+import json
 import os
 import re
 import subprocess
@@ -24,7 +25,7 @@ def compiler():
             if csc.is_file():
                 candidates.append((tuple(int(i) for i in version.split(".")), csc))
     if not candidates:
-        raise RuntimeError("Building the installer requires a .NET SDK with Roslyn.")
+        raise RuntimeError("A compilação do gerenciador requer o SDK .NET com Roslyn.")
     return max(candidates)[1]
 
 
@@ -36,27 +37,41 @@ def compile_cs(output, sources, extra=()):
     subprocess.run(["dotnet", str(compiler()), *flags, *libraries, *extra, *map(str, sources)], check=True)
 
 
-def assemble(files, meta, source):
-    OUT.mkdir(parents=True, exist_ok=True)
-    version=meta["version"]
-    if not re.fullmatch(r"\d+\.\d+\.\d+",version):
+def version_info(version):
+    ae = json.loads((ROOT/"tools/provider.json").read_bytes())["version"]
+    if not all(re.fullmatch(r"\d+\.\d+\.\d+", v) for v in (version, ae)):
         raise ValueError("Invalid version")
-    ico=OUT/"WorkIssues.ico"
-    maker=OUT/"make-icon.exe"
-    compile_cs(maker,[CODE/"Appearance.cs", CODE/"IconCompiler.cs"],["/target:exe","/nowarn:0649"])
-    subprocess.run([str(maker),str(ico)],check=True)
     info=OUT/"Version.g.cs"
     info.write_text(
         'using System.Reflection;\n'
         '[assembly: AssemblyTitle("Work Issues")]\n'
         '[assembly: AssemblyProduct("Work Issues")]\n'
-        '[assembly: AssemblyDescription("Work Issues setup for LARP")]\n'
+        '[assembly: AssemblyDescription("Work Issues Setup / Instalador · LARP & VODKA")]\n'
         f'[assembly: AssemblyVersion("{version}.0")]\n'
-        f'[assembly: AssemblyFileVersion("{version}.0")]\n',encoding="utf-8")
+        f'[assembly: AssemblyFileVersion("{version}.0")]\n'
+        'namespace WorkIssues.Setup { internal static class Target { '
+        f'internal const string ProviderVersion="{ae}";'
+        ' } }\n',encoding="utf-8")
+    return info
+
+
+def assemble(files, meta, source, previous, previous099):
+    OUT.mkdir(parents=True, exist_ok=True)
+    info=version_info(meta["version"])
+    ico=OUT/"WorkIssues.ico"
+    maker=OUT/"make-icon.exe"
+    compile_cs(maker,[CODE/"Appearance.cs", CODE/"IconCompiler.cs"],["/target:exe","/nowarn:0649"])
+    subprocess.run([str(maker),str(ico)],check=True)
     resources={
         "wi.manifest": files["manifest.json"],
         "wi.source": source,
-        "wi.guide":files["GUIDE.md"],
+        "wi.previous": previous,
+        "wi.previous099": previous099,
+        "wi.public051": (ROOT/"tools/return-051.json").read_bytes(),
+        "wi.larp0910": (ROOT/"tools/return-0910.json").read_bytes(),
+        "wi.guide": files["GUIA.md"],
+        "wi.guide.en": files["GUIDE.md"],
+        "wi.notice.pt": (CODE / "NOTICE-pt-BR.txt").read_bytes(),
         "wi.notice": files["NOTICE.md"],
         "wi.license": files["LICENSE"],
         "wi.license.vise": files["licenses/VISE-MIT.txt"] + b"\n\n" + files["licenses/ViceHook-MIT.txt"],

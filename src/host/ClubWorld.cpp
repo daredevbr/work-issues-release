@@ -1,4 +1,5 @@
 #include "host/ClubWorld.hpp"
+#include "core/Meeting.hpp"
 #include <cstdio>
 
 namespace wi::host {
@@ -15,6 +16,24 @@ bool standing(Ped p) {
 bool owned(Person guest) {
     return same(guest) && invoke<bool>(n::ENTITY::DOES_ENTITY_BELONG_TO_THIS_SCRIPT,ped(guest));
 }
+// VISE 1.1.0 MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD, same ABI
+// and slope tolerance as GameVenue::clearFloor in AE.
+std::optional<float> ground(Point p) {
+    alignas(16) float z[4]{};
+    alignas(16) Vector3 normal{};
+    if (!invoke<bool>(n::MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD,vector(p),z,&normal) ||
+        !std::isfinite(z[0]) || !(normal.z>=.96f && normal.z<=1.01f)) return {};
+    return z[0];
+}
+}
+bool ClubWorld::safeActor(Person person) const {
+    return alive(person) && inside(person) && standing(ped(person)) && !unsafe(ped(person));
+}
+bool ClubWorld::safeWhilePaused(Person person) const {
+    // The pause frontend can interrupt interior sampling. It cannot grant
+    // a different participant, or excuse an unsafe or released customer.
+    return alive(person) && standing(ped(person)) && !unsafe(ped(person)) &&
+           (person!=held_ || owned(person));
 }
 bool ClubWorld::inside(Person who) const {
     if (!layout_ || !interior_ || !same(who)) return false;
@@ -38,8 +57,9 @@ World ClubWorld::sample(const Services& services,const Readback& save,bool needP
     layout_=nullptr;
     interior_=0;
     partner_={};
-    if (!w.readable || invoke<bool>(n::DLC::GET_IS_LOADING_SCREEN_ACTIVE) ||
-        invoke<bool>(n::STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS)) return w;
+    if (!w.readable || invoke<bool>(n::STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS)) return w;
+    w.loading=invoke<bool>(n::DLC::GET_IS_LOADING_SCREEN_ACTIVE);
+    if (w.loading) return w;
     w.player=identity(nat::playerPedId());
     if (!alive(w.player)) return w;
     w.lucia=invoke<u32>(n::PLAYER::_GET_PLAYER_CHARACTER_HASH,0)==club::lucia;
@@ -61,18 +81,77 @@ World ClubWorld::sample(const Services& services,const Readback& save,bool needP
 }
 
 std::string_view ClubWorld::customerIssue(const World& w,Person guest,bool menOnly,float range) const {
+    return checkCustomer(w,guest,menOnly,range);
+}
+std::string_view ClubWorld::checkCustomer(const World& w,Person guest,bool menOnly,
+                                         std::optional<float> range) const {
     if (!w.inside || !layout_) return "venue";
-    if (!guest || guest==w.player || ped(guest)==partner_) return "excluded";
+    if (!guest || guest.model==meeting::model || guest==w.player || ped(guest)==partner_) return "excluded";
     if (club::role(guest.model)!=club::Role::Guest && !site().localGuest(guest.model)) return "role";
     if (!inside(guest)) return same(guest) ? "interior" : "identity";
     const Ped p=ped(guest);
-    if (!within(position(w.player),position(guest),range)) return "range";
+    if (range && !within(position(w.player),position(guest),*range)) return "range";
     if (nat::isPedAPlayer(p) || (menOnly && !nat::isPedMale(p))) return "profile";
     if (guest==held_ ? !owned(guest) : invoke<bool>(n::ENTITY::IS_ENTITY_A_MISSION_ENTITY,p))
         return "ownership";
     if (!standing(p) || unsafe(p)) return "unsafe";
     if (!nat::adultCustomer(p,guest.model)) return "eligibility";
     return {};
+}
+
+std::vector<Person> ClubWorld::customers(const World& w,bool menOnly) const {
+    std::vector<Person> result;
+    if (!w.openForWork() || !inside(w.player)) return result;
+    for (auto person:nearby(w.player))
+        if (checkCustomer(w,person,menOnly,std::nullopt).empty() &&
+            std::find(result.begin(),result.end(),person)==result.end())
+            result.push_back(person);
+    return result;
+}
+
+std::optional<club::DanceSpot> ClubWorld::pairSpot(const World& w,Person guest,bool menOnly,
+        std::span<const club::DanceFloor> floors,bool acquired) const {
+    // Before consent the guest must be free. Afterwards even our own mark
+    // is insufficient unless both cells, model and script ownership match.
+    if (!w.openForWork() || (acquired ? held_!=guest : bool(held_)) ||
+        !customer(w,guest,menOnly,2.f) || !inside(w.player) || !alive(guest)) return {};
+    for (auto id:{n::PED::IS_PED_ON_FOOT,n::PED::IS_PED_USING_ANY_SCENARIO,
+                  n::PED::IS_PED_IN_GROUP,n::ENTITY::IS_ENTITY_VISIBLE,
+                  n::INTERIOR::GET_ROOM_KEY_FROM_ENTITY})
+        if (!nativeExists(id)) return {};
+    for (auto who:{ped(w.player),ped(guest)})
+        if (!invoke<bool>(n::PED::IS_PED_ON_FOOT,who) ||
+            invoke<bool>(n::PED::IS_PED_USING_ANY_SCENARIO,who,false) ||
+            !invoke<bool>(n::ENTITY::IS_ENTITY_VISIBLE,who)) return {};
+    if (invoke<bool>(n::PED::IS_PED_IN_GROUP,ped(guest))) return {};
+    const auto room=invoke<u32>(n::INTERIOR::GET_ROOM_KEY_FROM_ENTITY,ped(w.player));
+    const auto other=invoke<u32>(n::INTERIOR::GET_ROOM_KEY_FROM_ENTITY,ped(guest));
+    const auto a=position(w.player),b=position(guest);
+    auto spot=club::matchFloor(site(),floors,room,other,a,b);
+    if (floors.empty()) {
+        if (!room || room==0xffffffffu || room!=other ||
+            !nativeExists(n::MISC::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD)) return {};
+        const auto first=ground(a),last=ground(b);
+        const auto middle=ground({(a.x+b.x)*.5f,(a.y+b.y)*.5f,(a.z+b.z)*.5f});
+        if (!first || !middle || !last) return {};
+        const auto& f=measured_.floor;
+        if (measured_.player==w.player && measured_.guest==guest &&
+            measured_.generation==w.generation && std::abs(*middle-f.floorZ)<=.12f &&
+            std::abs(*first-f.floorZ)<=.12f && std::abs(*last-f.floorZ)<=.12f)
+            spot=club::matchFloor(site(),{&f,1},room,other,a,b);
+        if (!spot) {
+            // Never move an accepted strip under the actors. A changed
+            // offer gets a fresh ID so the previous prompt cannot commit it.
+            if (acquired) return {};
+            const u32 next=nextFloor_%255u+1u;
+            spot=club::measuredFloor(site(),room,other,a,b,*first,*middle,*last,next);
+            if (!spot) return {};
+            measured_={w.generation,w.player,guest,spot->floor};
+            nextFloor_=next;
+        }
+    }
+    if (!spot || !same(w.player) || !same(guest) || (acquired && !owned(guest))) return {};
+    return spot;
 }
 
 bool ClubWorld::keep(Person guest) {
@@ -94,11 +173,44 @@ void ClubWorld::release() {
     forget();
 }
 
+bool ClubWorld::atReception(const World& w,Person staff) const {
+    if (w.venue==Venue::Hearts) return receptionPost(w,staff)!=ReceptionPost::None;
+    return w.openForWork() && layout_ && w.venue==site().id && site().reception(position(w.player));
+}
+ReceptionPost ClubWorld::receptionPost(const World& w,Person staff) const {
+    if (!w.openForWork() || w.venue!=Venue::Hearts || !layout_ || site().id!=w.venue)
+        return ReceptionPost::None;
+    const auto me=position(w.player);
+    const auto fixed=club::hearts::postAt(me);
+    if (fixed!=ReceptionPost::None || !staff || !club::hearts::frontHall(me)) return fixed;
+    // Preserve the original staff reference through the dialogue. A
+    // different clerk cannot validate the extended approach mid-line.
+    return club::hearts::postAt(me,receptionist(w,staff));
+}
 bool ClubWorld::receptionist(const World& w,Person staff) const {
-    return w.inside && site().reception(position(w.player)) && inside(staff) &&
-           site().attendant(staff.model,position(staff)) &&
-           within(position(w.player),position(staff),3.5f) &&
-           alive(staff) && !unsafe(ped(staff));
+    if (!w.inside) return false;
+    const auto me=position(w.player);
+    if (site().reception(me))
+        return inside(staff) && site().attendant(staff.model,position(staff)) &&
+               within(me,position(staff),3.5f) && alive(staff) && !unsafe(ped(staff));
+    if (site().id!=Venue::Hearts || !club::hearts::frontHall(me) ||
+        !staff || staff==w.player || staff.model==meeting::model || ped(staff)==partner_ ||
+        !inside(staff)) return false;
+    const auto p=ped(staff);
+    const auto at=position(staff);
+    if (!within(me,at,2.85f,.65f) || !nativeExists(n::INTERIOR::GET_ROOM_KEY_FROM_ENTITY)) return false;
+    // VISE 1.1.0 sweep-ped-entity-player-1.0.2.1.md:363 (ped, hash32).
+    const bool booth=staff.model!=club::hearts::attendants[0] &&
+        nativeExists(n::PED::IS_PED_USING_SCENARIO_HASH) &&
+        invoke<bool>(n::PED::IS_PED_USING_SCENARIO_HASH,p,club::hearts::hostessStand);
+    if (!booth && staff.model!=club::hearts::attendants[0]) return false;
+    const auto room=invoke<u32>(n::INTERIOR::GET_ROOM_KEY_FROM_ENTITY,ped(w.player));
+    const auto other=invoke<u32>(n::INTERIOR::GET_ROOM_KEY_FROM_ENTITY,p);
+    return club::hearts::frontDesk(me,room,at,other,staff.model,booth) &&
+           !nat::isPedAPlayer(p) && alive(staff) && !unsafe(p) && standing(p) &&
+           nat::isPedReadyToRender(p) && invoke<bool>(n::ENTITY::IS_ENTITY_VISIBLE,p) &&
+           nativeExists(n::ENTITY::GET_ENTITY_SPEED) &&
+           invoke<float>(n::ENTITY::GET_ENTITY_SPEED,p)<=.15f && same(staff);
 }
 
 bool ClubWorld::performer(const World& w,Person dancer) const {
@@ -132,7 +244,8 @@ provider::Census ClubWorld::candidates(const World& w,CrowdCounts* counts) const
         const bool mission=invoke<bool>(n::ENTITY::IS_ENTITY_A_MISSION_ENTITY,entity);
         const bool dancer=site().dancer(p.model) && p.model!=club::delights::headliner;
         const bool stage=dancer && site().atPole(at) && mission && !nat::isPedMale(entity);
-        const bool canYield=p.model!=club::delights::headliner && (dancer || !mission);
+        const bool canYield=p.model!=meeting::model && p.model!=club::delights::headliner &&
+                            (dancer || !mission);
         const bool safe=!unsafe(entity);
         if (counts) {
             if (!canYield) ++counts->protectedRole;

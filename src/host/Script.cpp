@@ -6,6 +6,14 @@
 // issuing commands, and the consumer owns no VISE home-grid registration.
 extern "C" __declspec(dllexport) void WorkIssuesOnlygramV1() noexcept {}
 
+bool wi::host::Prompts::focused() {
+    DWORD process{};
+    return GetWindowThreadProcessId(GetForegroundWindow(),&process)!=0 && process==GetCurrentProcessId();
+}
+bool wi::host::Prompts::keyboardAction() {
+    return focused() && (GetAsyncKeyState('U')&0x8000);
+}
+
 namespace {
 HMODULE module{};
 std::filesystem::path resources() {
@@ -28,17 +36,18 @@ void scriptMain() {
         while (!services.connect()) WAIT(250);
         // Subscribe before parsing optional files or connecting to the scene provider.
         const auto initial=services.load();
-        services.career(initial.generation);
-        services.options(initial.generation);
+        services.subscribeJobs();
+        services.lastLook(initial.generation);
         services.introduction(initial.generation);
         const auto root=resources();
         const auto cfg=loadSettings(root/L"WorkIssues.ini");
         Text text(root/L"locales");
-        Controller ctl(services,cfg,text,GetTickCount()^GetCurrentProcessId());
+        Controller ctl(services,cfg,text,GetTickCount()^GetCurrentProcessId(),club::danceFloors());
         log(WI_VERSION " ready. VISE GameUI v1, waiting for Lucia and story conditions.");
         try {
             for (;;) {
-                ctl.tick();
+                const auto provider=GetModuleHandleW(AE_MODULE);
+                ctl.tick(proc<AeRuntimeEntry>(provider,AE_ENTRY),proc<AeOnlygramEntry>(provider,AE_OG_ENTRY));
                 WAIT(0);
             }
         } catch (...) {

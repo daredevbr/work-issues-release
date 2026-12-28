@@ -37,6 +37,21 @@ inline constexpr std::array looks{
 // The 0.1.5 set is also the streaming fallback and part of save recovery.
 inline constexpr const Look& classic=looks.back();
 
+// A replacement after a partial application must not share a rejected
+// garment or require another layer. The Jack has several such outfits.
+constexpr bool alternate(const Look& selected,const Look& other) {
+    return !other.overlay && !selected.contains(other.top) &&
+        !selected.contains(other.bottom) && !selected.contains(other.shoes);
+}
+static_assert([] {
+    for (const auto& first:looks) {
+        size_t count=0;
+        for (const auto& other:looks) if (alternate(first,other)) ++count;
+        if (count<2) return false; // Still a choice after excluding the last successful look.
+    }
+    return true;
+}());
+
 // Observed combinations worn by the two Nine1Nine performer models.
 // Accessories are optional. Incompatible body and makeup slots stay out.
 inline constexpr std::array nineLooks{
@@ -79,11 +94,82 @@ constexpr bool stageItem(u32 item) {
     return false;
 }
 
+// Each performer's top is a stable WI look ID. Footwear, accessories and
+// the number of pieces are not evidence of a contaminated WI02.
+inline bool workTop(std::span<const Piece> pieces) {
+    for (const auto& p:pieces)
+        for (const auto& venue:venues)
+            for (const auto& look:collection(venue.id))
+                if (look.top==p.item()) return true;
+    return false;
+}
+
+// AE src/vsu_undress.h:12-46. Only actual outer clothing can demonstrate
+// a new choice. A new variant, accessory or pair of shoes is insufficient.
+inline unsigned civilCoverage(const Piece& p) {
+    switch (p.category) {
+    case 0x1B3E549C: case 0xD0C4E8D3: case 0xC4F25EB5: // shirts
+    case 0xB7174333: case 0x2530336D: case 0x1D36A415: // T-shirts
+    case 0x3F50F104: case 0xCDC8E407: case 0xC18815D6: // tank tops
+    case 0x690FFEE0: case 0x2CAA4535: case 0x332E92D8: // sweatshirts
+    case 0x70D4BE6A: case 0x0818A780: case 0x7C3C43E7: // hoodies
+    case 0xB82D0DBA: case 0xAD664D61: case 0x53D302D9: // jackets
+    case 0xE06D30CE: case 0xECE2D351: case 0x9DEBFCC2: // coats
+        return 1;
+    case 0x1D4C528A: case 0xC9A23663: case 0xAED56539: // pants
+    case 0x917311A8: case 0x49C12CE0: case 0xF5D208E9: // shorts
+    case 0xA0E3AB7F: case 0xDAB87ACE: case 0xFC364CF7: // skirts
+        return 2;
+    case 0xE067789F: case 0xF6DA9DB6: case 0x98647411: // dresses
+        return 3;
+    }
+    return 0;
+}
+
+inline bool civilChoice(std::span<const Piece> pieces) {
+    unsigned coverage=0;
+    for (const auto& p:pieces) {
+        if (!p.item() || !p.variant || !p.category ||
+            std::count_if(pieces.begin(),pieces.end(),[&](auto q){return q.item()==p.item();})!=1)
+            return false;
+        for (const auto& venue:venues)
+            for (const auto& outfit:collection(venue.id))
+                if (p.item()==outfit.top || p.item()==outfit.bottom || p.item()==outfit.overlay)
+                    return false;
+        coverage|=civilCoverage(p);
+    }
+    return coverage==3;
+}
+
+inline bool changedCivil(std::span<const Piece> worn,std::span<const Piece> failed,
+                         std::span<const Piece> street) {
+    if (!civilChoice(worn)) return false;
+    for (const auto& p:worn)
+        if (stageItem(p.item()) && std::find(street.begin(),street.end(),p)==street.end()) return false;
+    return std::any_of(worn.begin(),worn.end(),[&](const Piece& p) {
+        return civilCoverage(p) && std::none_of(failed.begin(),failed.end(),[&](const Piece& old) {
+            return old.item()==p.item();
+        });
+    });
+}
+
 class Rotation {
 public:
     explicit Rotation(u32 seed) : rng_(seed) {}
     void reset(u32 previous) { last_=previous; orders_={}; }
     void worn(const Look& look) { last_=look.top; }
+    // Prepare a stable order once per visit. Probing a cold garment must
+    // neither consume the whole bag nor redraw on each loading frame.
+    std::vector<const Look*> reserves(Venue venue) {
+        std::vector<const Look*> order;
+        for (const auto& look:collection(venue)) order.push_back(&look);
+        std::shuffle(order.begin(),order.end(),rng_);
+        const auto last=std::find_if(order.begin(),order.end(),[&](auto p){return p->top==last_;});
+        if (last!=order.end()) std::swap(*last,order.back());
+        // Keep the original emergency set if nothing local can stream.
+        if (!order.empty() && venue!=Venue::Hearts) order.push_back(&classic);
+        return order;
+    }
     const Look& draw(Venue venue=Venue::Hearts) {
         const auto options=collection(venue);
         if (options.empty()) return classic;
@@ -110,8 +196,13 @@ private:
 inline bool wearing(std::span<const Piece> pieces, u32 item) {
     return item && std::any_of(pieces.begin(),pieces.end(),[item](auto& p) { return p.item()==item; });
 }
+enum Missing : u32 { Top=1, Bottom=2, Shoes=4, Layer=8 };
+inline u32 missing(std::span<const Piece> worn,const Look& look) {
+    return (wearing(worn,look.top)?0u:Top) | (wearing(worn,look.bottom)?0u:Bottom) |
+           (wearing(worn,look.shoes)?0u:Shoes) | (look.overlay && !wearing(worn,look.overlay)?Layer:0u);
+}
 inline bool basePresent(std::span<const Piece> worn, const Look& look) {
-    return wearing(worn,look.top) && wearing(worn,look.bottom) && wearing(worn,look.shoes);
+    return !(missing(worn,look)&(Top|Bottom|Shoes));
 }
 inline bool matches(std::span<const Piece> worn, const Look& look, bool layered) {
     return basePresent(worn,look) && (!look.overlay || wearing(worn,look.overlay)==layered);
@@ -126,13 +217,72 @@ inline bool inCostume(std::span<const Piece> worn,bool requireLayer=true) {
     return look && (!requireLayer || !look->overlay || wearing(worn,look->overlay));
 }
 inline bool originalPresent(std::span<const Piece> worn, std::span<const Piece> street) {
-    // Some variants of the same item have different key/LOD fields.
-    for (auto& p: street) {
-        if (std::none_of(worn.begin(),worn.end(),[&](const Piece& q) {
-            return q.key == p.key && q.category == p.category;
-        })) return false;
+    if (street.empty()) return false;
+    for (const auto& p:street) {
+        if (std::find(worn.begin(),worn.end(),p)==worn.end() ||
+            std::count_if(worn.begin(),worn.end(),[&](auto q){return q.item()==p.item();})!=1) return false;
     }
     for (const auto& p:worn) if (stageItem(p.item()) && !wearing(street,p.item())) return false;
     return true;
+}
+
+// Only repair from the captured civil pieces and WI's own residuals.
+// A variant mismatch (including a reconstructed LOD) proves neither a
+// missing item nor a successful restore. Never replace a player's new look.
+inline bool repairable(std::span<const Piece> worn,std::span<const Piece> street) {
+    if (worn.empty() || street.empty()) return false;
+    for (const auto& p:worn) {
+        if (std::count_if(worn.begin(),worn.end(),[&](auto q){return p.item()==q.item();})!=1)
+            return false;
+        if (std::find(street.begin(),street.end(),p)!=street.end()) continue;
+        if (!stageItem(p.item()) || wearing(street,p.item())) return false;
+    }
+    return true;
+}
+
+inline bool sameInventory(std::span<const Piece> a,std::span<const Piece> b) {
+    return std::is_permutation(a.begin(),a.end(),b.begin(),b.end());
+}
+// AE src/ae/game/wardrobe.inl, resolve(): byte 10 of a reconstructed
+// AePiece is 0x0F. Only that provisional variant may resolve, for the
+// same complete key (including pack) and category, before the WI02 write.
+inline bool resolvedCivil(std::span<const Piece> before,std::span<const Piece> worn) {
+    if (before.size()!=worn.size()) return false;
+    const auto provisional=[](const Piece& p) { return ((p.variant>>16)&0xffu)==0x0fu; };
+    bool changed=false;
+    for (const auto& source:before) {
+        const auto it=std::find_if(worn.begin(),worn.end(),[&](const Piece& part) {
+            return part.key==source.key && part.category==source.category;
+        });
+        if (it==worn.end()) return false;
+        if (it->variant==source.variant) continue;
+        if (!provisional(source) || provisional(*it)) return false;
+        changed=true;
+    }
+    return changed;
+}
+
+// Prepared means the return outfit is durable, even if the provider is busy.
+// A partial read is never a confirmation. The host compares the current
+// inventory with the one civil snapshot and the submitted look before repair.
+enum class Change { Preparing, Prepared, Submitted };
+enum class Action { Capture, Prepare, Apply, Wait, Confirm, Reject };
+inline Action decide(Change change,bool entering,u64 model,const Save& save,
+                     const std::vector<Piece>& street,const std::vector<Piece>& worn,const Look& look) {
+    if (!model || !save.invited()) return Action::Reject;
+    if (!entering || change!=Change::Preparing) {
+        if (street.empty() || save.model!=model || save.street!=street) return Action::Reject;
+    } else if (save.recovering()) return Action::Reject;
+    if (worn.empty()) return Action::Wait;
+    if (entering && change==Change::Preparing && workTop(worn)) return Action::Reject;
+    if (!entering && originalPresent(worn,street)) return Action::Confirm;
+    if (change==Change::Submitted)
+        return entering && matches(worn,look,true)?Action::Confirm:Action::Wait;
+    if (entering && !sameInventory(street,worn)) {
+        if (change==Change::Preparing && (street.empty() || resolvedCivil(street,worn)))
+            return Action::Capture;
+        return Action::Reject;
+    }
+    return change==Change::Preparing?Action::Prepare:Action::Apply;
 }
 }
