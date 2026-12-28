@@ -16,15 +16,34 @@ namespace WorkIssues.Setup
     {
         internal readonly string Root;
         internal readonly LarpLayout Location;
-        internal string Plugins => Location?.Plugins ?? Layout.PluginRoot;
+        internal string Plugins => Location?.Plugins ?? "mods";
+        internal int ReceiptSchema => Location==null ? Layout.LegacyReceipt : Layout.ReceiptSchema;
+        internal int OperationSchema => Location==null ? Layout.LegacyOperation : Layout.OperationSchema;
+        internal void Match(string plugins)
+        {
+            if (Location!=null) Location.Match(plugins);
+            else if (plugins!=null) throw Layout.InvalidManifest();
+        }
         internal string Destination => Physical(Plugins);
         private readonly Func<bool> running;
         internal Runner(string path) : this(path, DetectProcess) { }
         // Only the unit tests supply a synthetic process inventory. Neither
         // CLI nor UI accepts a flag to suppress checking for the game.
-        internal Runner(string path, Func<bool> processInventory)
+        internal Runner(string path, Func<bool> processInventory, bool legacyFixture=false)
         {
             running=processInventory ?? throw new ArgumentNullException(nameof(processInventory));
+            // Historical mods/ transactions use explicit synthetic fixtures only.
+            // Production always resolves VISE plugins, including on VODKA.
+            if (legacyFixture)
+            {
+                Root=Path.GetFullPath(path).TrimEnd('\\');
+                if (Root.StartsWith(@"\\",StringComparison.Ordinal) || Root.Length<=3)
+                    throw new IOException("Pasta legada inválida.");
+                for (var dir=new DirectoryInfo(Root);dir!=null;dir=dir.Parent)
+                    RejectLink(dir.FullName,dir.Attributes);
+                Require("vodka.exe");
+                return;
+            }
             Root=LarpLayout.Select(path);
             Location=new LarpLayout(Read("vise.ini"));
         }
@@ -39,28 +58,51 @@ namespace WorkIssues.Setup
         [DllImport("kernel32.dll", SetLastError=true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation info);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        private static extern SafeFileHandle CreateFile(string path,uint access,uint sharing,IntPtr security,
+            uint creation,uint attributes,IntPtr template);
+
+        internal static SafeFileHandle HoldDirectory(string path,out string identity)
+        {
+            // FILE_READ_ATTRIBUTES, share read/write, OPEN_EXISTING,
+            // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
+            var handle=CreateFile(path,0x80,3,IntPtr.Zero,3,0x02200000,IntPtr.Zero);
+            FileInformation info;
+            if (handle.IsInvalid || !GetFileInformationByHandle(handle,out info) ||
+                (info.Attributes & 0x410)!=0x10)
+            {
+                handle.Dispose();
+                throw new IOException("Não foi possível confirmar a pasta selecionada. "+path);
+            }
+            identity=FileIdentity(info);
+            return handle;
+        }
+        private static string FileIdentity(FileInformation info) =>
+            info.Serial.ToString("X8")+info.IndexHigh.ToString("X8")+info.IndexLow.ToString("X8");
 
         private static void RejectLink(string path, FileAttributes attributes)
         {
             if ((attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("The destination contains a link or reparse point. " + path);
+                throw new IOException("A pasta de destino contém um link ou ponto de redirecionamento. " + path);
         }
-        internal static void RejectHardLink(FileStream stream, string path)
+        internal static string SingleIdentity(FileStream stream, string path)
         {
             FileInformation info;
             if (!GetFileInformationByHandle(stream.SafeFileHandle,out info) || info.LinkCount != 1)
-                throw new IOException("Could not confirm this file has only one link. " + path);
+                throw new IOException("Não foi possível confirmar que o arquivo tem um só caminho. " + path);
+            return FileIdentity(info);
         }
-        internal string Resolve(string relative) => Physical(Location==null ? relative : Location.Map(relative));
+        internal static void RejectHardLink(FileStream stream, string path) => SingleIdentity(stream,path);
+        internal string Resolve(string relative) => Physical(Location==null ? Layout.Legacy(relative) : Location.Map(relative));
         internal string Physical(string relative)
         {
             if (String.IsNullOrEmpty(relative) || Path.IsPathRooted(relative) || relative.Contains(":"))
-                throw new IOException("Invalid path.");
+                throw new IOException("Caminho inválido.");
             string current = Root;
             foreach (string part in relative.Split('\\','/'))
             {
                 if (part.Length == 0 || part == "." || part == ".." || part.EndsWith(" ") || part.EndsWith("."))
-                    throw new IOException("Invalid path component.");
+                    throw new IOException("Componente de caminho inválido.");
                 current = Path.Combine(current,part);
                 try { RejectLink(current, File.GetAttributes(current)); }
                 catch (FileNotFoundException) { }
@@ -68,33 +110,33 @@ namespace WorkIssues.Setup
             }
             string full = Path.GetFullPath(current);
             if (!full.StartsWith(Root + "\\",StringComparison.OrdinalIgnoreCase))
-                throw new IOException("Destination outside the runtime.");
+                throw new IOException("Destino fora do runtime.");
             return full;
         }
-        internal void VerifyProfile(string relative)
+        internal void VerifyProfile(string relative,string version)
         {
             using (var stream=File.Open(Physical(relative),FileMode.Open,FileAccess.Read,FileShare.Read))
             {
                 RejectHardLink(stream,relative);
-                if (stream.Length>1024*1024) throw new IOException("Invalid Scarlett 1.0.2.1 profile.");
+                if (stream.Length>1024*1024) throw new IOException("Perfil 1.0.2.1 inválido.");
                 using (var data=new MemoryStream())
                 {
                     stream.CopyTo(data);
-                    if (Codec.Hash(data.ToArray())!=LarpLayout.ProfileHash)
-                        throw new IOException("The 1.0.2.1 profile differs from the VISE 0.9.10 bundle.");
+                    if (Codec.Hash(data.ToArray())!=LarpLayout.ProfileHash(version))
+                        throw new IOException("O perfil 1.0.2.1 difere do pacote do VISE "+version+".");
                 }
             }
         }
         internal bool Exists(string path)
         {
             var full = Resolve(path);
-            if (Directory.Exists(full)) throw new IOException("Expected a file but found a folder. " + path);
+            if (Directory.Exists(full)) throw new IOException("Existe uma pasta no lugar de um arquivo. " + path);
             return File.Exists(full);
         }
         internal bool IsFolder(string path)
         {
             var full = Resolve(path);
-            if (File.Exists(full)) throw new IOException("Expected a folder but found a file. " + path);
+            if (File.Exists(full)) throw new IOException("Existe um arquivo no lugar de uma pasta. " + path);
             return Directory.Exists(full);
         }
         internal void EmptyOnly(string relative)
@@ -108,13 +150,13 @@ namespace WorkIssues.Setup
             if (!Exists(relative))
             {
                 if (optional) return null;
-                throw new FileNotFoundException("Missing file. " + relative);
+                throw new FileNotFoundException("Arquivo ausente. " + relative);
             }
             using (var stream = File.Open(Resolve(relative), FileMode.Open,FileAccess.Read,FileShare.Read))
             {
                 RejectHardLink(stream,relative);
                 if (stream.Length > 64 * 1024 * 1024)
-                    throw new IOException("File larger than expected. Check " + relative + ".");
+                    throw new IOException("O arquivo é maior que o esperado. Confira " + relative + ".");
                 using (var data = new MemoryStream())
                 {
                     stream.CopyTo(data);
@@ -126,13 +168,13 @@ namespace WorkIssues.Setup
         {
             var data = Read(relative);
             if (Codec.Hash(data) != expected)
-                throw new InvalidDataException("File does not match the backup record. Keep " + relative + ".");
+                throw new InvalidDataException("O arquivo diverge do backup registrado. Preserve " + relative + ".");
             return data;
         }
         internal void Require(string relative)
         {
             if (!Exists(relative) || new FileInfo(Resolve(relative)).Length == 0)
-                throw new IOException("A required file is missing or empty. " + relative);
+                throw new IOException("Arquivo obrigatório ausente ou vazio. " + relative);
         }
         internal void Create(string relative, byte[] bytes)
         {
@@ -163,7 +205,7 @@ namespace WorkIssues.Setup
             if (expected != after && next != null) Create(temp+".tmp", next);
             string current = Codec.Hash(Read(path,true));
             if (current != expected)
-                throw new IOException("File changed during setup. Check " + path + ".");
+                throw new IOException("O arquivo mudou durante a operação. Confira " + path + ".");
             if (current == after) return;
             string dest = Resolve(path);
             Directory.CreateDirectory(Path.GetDirectoryName(dest));
@@ -176,39 +218,49 @@ namespace WorkIssues.Setup
                 Verified(old,current);
                 File.Delete(Resolve(old)); // only redundant bytes, also present in the snapshot
             }
-            if (Codec.Hash(Read(path,true)) != after) throw new IOException("Could not verify " + path + ".");
+            if (Codec.Hash(Read(path,true)) != after) throw new IOException("Falha ao conferir " + path + ".");
         }
 
-        internal void CheckHost(Dictionary<string,string> expected)
+        internal void CheckHost(Dictionary<string,string> expected, string version=Layout.Vise)
         {
             Release.CheckHost(expected);
-            HostInfo vise = Codec.Read<HostInfo>(Read("vise-bundle.json"), "vise-bundle.json");
+            if (Location==null)
+                foreach (string path in new[]{"vodka.exe","vise.ini","profiles/1.0.2.1.json"}) Require(path);
+            else if (version!=Layout.Vise && version!=Layout.PreviousVise) throw Layout.InvalidManifest();
+            const string bundle="vise-bundle.json";
+            var descriptor=Read(bundle);
+            if (Codec.Hash(descriptor)!=expected[bundle])
+                throw new IOException("O vise-bundle.json não corresponde ao VISE "+version+
+                    " deste conjunto. Mantenha os quatro arquivos do mesmo pacote.");
+            HostInfo vise = Codec.Read<HostInfo>(descriptor, bundle);
+            string bridge=version==Layout.Vise ? Layout.Bridge : "0.30.0";
             if (vise.schema != "vise.bundle_manifest.v1" || vise.abi != "1.1" ||
                 vise.platform != "windows-x64" || vise.target_build != "1.0.2.1" ||
-                vise.version != "0.9.10" || vise.vicehook_abi != "0.30.0" || vise.entry_proxy != "xinput1_4.dll")
-                throw new IOException("Install VISE 0.9.10 x64 for Scarlett 1.0.2.1 with ViceHook 0.30.0 from the same bundle.");
+                vise.version != version || vise.vicehook_abi != bridge || vise.entry_proxy != "xinput1_4.dll")
+                throw new IOException("É necessário o VISE "+version+" x64 com o ViceHook "+bridge+" do pacote para Scarlett 1.0.2.1.");
             foreach (string path in Layout.Dependencies)
             {
+                if (path==bundle) continue;
                 Require(path);
                 if (Codec.Hash(Read(path)) != expected[path])
-                    throw new IOException("The version of " + path + " does not match the tested VISE bundle. No module will be replaced.");
+                    throw new IOException("A versão de " + path + " não corresponde ao VISE da instalação anterior. Nenhum módulo será trocado.");
             }
         }
         internal string[] Warnings()
         {
             var messages = new List<string>();
             if (!String.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("LARP_MODS_DIR")))
-                messages.Add("LARP_MODS_DIR is set. Check whether the runner also loads mods from another folder.");
+                messages.Add("LARP_MODS_DIR está definido. Confira se o runner usa também outra pasta de mods.");
             if (Exists("mods.ini") && File.ReadLines(Resolve("mods.ini")).Any(line =>
                 System.Text.RegularExpressions.Regex.IsMatch(line, @"^\s*intimacy\.enabled\s*=\s*1\s*(?:[#;].*)?$",
                     System.Text.RegularExpressions.RegexOptions.IgnoreCase)))
-                messages.Add("VISF has intimacy.enabled=1. Check this option if you see duplicate club shifts. Setup will leave it alone.");
+                messages.Add("O VISF tem intimacy.enabled=1. Se houver dois turnos no clube, confira essa opção. Ela será mantida.");
             return messages.ToArray();
         }
-        internal bool IsRunning() => running() || LarpLayout.Busy();
+        internal bool IsRunning() => running() || (Location!=null && LarpLayout.Busy());
         private static bool DetectProcess()
         {
-            foreach (var name in new[]{"vodka","game_scarlett_master","larp","larp-launcher","larp-more-better"})
+            foreach (var name in new[]{"vodka","vodka-launcher","game_scarlett_master","larp","larp-launcher","larp-more-better"})
             {
                 var running = Process.GetProcessesByName(name);
                 foreach (var process in running) process.Dispose();
@@ -218,15 +270,20 @@ namespace WorkIssues.Setup
         }
         internal void RequireStopped()
         {
-            if (IsRunning()) throw new IOException("Close the game and launcher, then try again.");
+            if (IsRunning()) throw new IOException("Feche o jogo e o launcher, depois tente novamente.");
         }
         internal sealed class Guard : IDisposable
         {
             private readonly Mutex mutex;
             private readonly FileStream config;
+            internal readonly HostRead Host;
             internal Guard(Runner runner) : this(runner.Root)
             {
-                try { config=runner.Location?.Lock(runner); }
+                try
+                {
+                    config=runner.Location?.Lock(runner);
+                    if (config!=null) Host=new HostRead(runner);
+                }
                 catch { Dispose(); throw; }
             }
             internal Guard(string root)
@@ -238,14 +295,14 @@ namespace WorkIssues.Setup
                     if (!mutex.WaitOne(0))
                     {
                         mutex.Dispose();
-                        throw new IOException("Another Work Issues operation is running. Wait for it to finish and try again.");
+                        throw new IOException("Outra operação do Work Issues está em andamento. Aguarde e tente novamente.");
                     }
                 }
                 catch (AbandonedMutexException) { /* the journal will identify any incomplete transaction */ }
             }
             public void Dispose()
             {
-                try { config?.Dispose(); }
+                try { try { Host?.Dispose(); } finally { config?.Dispose(); } }
                 finally { mutex.ReleaseMutex(); mutex.Dispose(); }
             }
         }

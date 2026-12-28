@@ -12,10 +12,8 @@ from zipfile import ZIP_STORED, ZipFile, ZipInfo
 ROOT = Path(__file__).resolve().parent
 TOOLS = ROOT / "tools"
 OUTPUT = ROOT / "out"
-# Packaging hotfix. The game still identifies the original module as 0.5.0.
-MODULE_VERSION = "0.5.0"
-MODULE_SHA256 = "6f0f7aabb7ac7f2c765104a281ffd4593f88e33584456950383ee2abf0382a8d"
-VERSION = "0.5.1"
+VERSION = "0.6.0"
+MODULE_SHA256 = "99961f1ea63dd23fdbd8f7facce8bba9bc95ea36619de38792c31b17bb4a7add"
 NAME = "WorkIssues-" + VERSION
 PAYLOAD = ("plugins/WorkIssues.asi", "plugins/WorkIssues/WorkIssues.ini",
            "plugins/WorkIssues/locales/en.ini", "plugins/WorkIssues/locales/pt-BR.ini")
@@ -67,10 +65,16 @@ def sources():
 
 def manifest(files, payload, source):
     lock = json.loads(files["upstream/AdultEnterprise/validated.json"])
-    for header, key in (("runtime.h", "sdk_sha256"), ("onlygram.h", "onlygram_sdk_sha256")):
-        require(sha(files["upstream/AdultEnterprise/include/ae/" + header]).upper() == lock[key],
+    pin = json.loads(files["tools/provider.json"])
+    for header, key, field in (("runtime.h", "sdk_sha256", "sdkSha256"),
+                               ("onlygram.h", "onlygram_sdk_sha256", "onlygramSdkSha256"),
+                               ("pair_dance.h", "pair_dance_sdk_sha256", "pairDanceSdkSha256")):
+        require(sha(files["upstream/AdultEnterprise/include/ae/" + header]).upper() == lock[key] == pin[field].upper(),
                 "SDK header differs from release: " + header)
-    require(set(lock) == {"provider_sha256", "provider_manifest_sha256", "sdk_sha256", "onlygram_sdk_sha256"} and
+    require(pin["version"] == VERSION and lock["provider_sha256"] == pin["sha256"].upper() and
+            lock["provider_manifest_sha256"] == pin["manifestSha256"].upper(), "Incorrect AE release")
+    require(set(lock) == {"provider_sha256", "provider_manifest_sha256", "sdk_sha256",
+                          "onlygram_sdk_sha256", "pair_dance_sdk_sha256"} and
             all(re.fullmatch("[A-F0-9]{64}", value) for value in lock.values()), "Invalid AE SDK lock")
     return {"schema": 3, "name": "Work Issues", "version": VERSION, **lock,
             "source_sha256": sha(source).upper(), "host": json.loads(files["tools/host.json"]),
@@ -87,8 +91,8 @@ def folder(parent, name):
 def main():
     require(os.name == "nt", "Use Windows x64, Visual Studio 2022 and the desktop .NET Framework.")
     files = sources()
-    require(("project(WorkIssues VERSION " + MODULE_VERSION + " ") in files["CMakeLists.txt"].decode("utf8"),
-            "The game module must stay at version 0.5.0")
+    require(("project(WorkIssues VERSION " + VERSION + " ") in files["CMakeLists.txt"].decode("utf8"),
+            "Wrong module version")
     output = folder(ROOT, "out")
     dist = output / "release"
     require(not dist.exists(), "Keep your old out/release folder elsewhere before building again.")
@@ -109,12 +113,12 @@ def main():
     src = archive({NAME + "-source/" + n: b for n, b in files.items()})
     meta = manifest(files, payload, src)
     shared = {k: b for k, b in files.items()
-              if k in ("LICENSE", "NOTICE.md", "GUIDE.md") or k.startswith("licenses/")}
+              if k in ("LICENSE", "NOTICE.md", "GUIDE.md", "GUIA.md") or k.startswith("licenses/")}
     resources = {**shared, **{"payload/" + n: b for n, b in payload.items()},
                  "manifest.json": (json.dumps(meta, ensure_ascii=False, indent=2) + "\n").encode("utf8")}
     folder(output, "setup")
     compiler = runpy.run_path(str(TOOLS / "setup_build.py"))
-    exe = compiler["assemble"](resources, meta, src)
+    exe = compiler["assemble"](resources, meta, src, files["tools/return-098.json"], files["tools/return-099.json"])
     require(sources() == files, "Source files changed during the build. Please rebuild.")
     manual = archive({**shared, **payload})
     artifacts = {NAME + "-Setup.exe": exe, NAME + "-Manual.zip": manual, NAME + "-source.zip": src}

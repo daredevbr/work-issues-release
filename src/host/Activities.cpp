@@ -2,30 +2,53 @@
 #include "provider/Receipt.hpp"
 
 namespace wi::host {
+u32 Controller::privateQuote() const {
+    return journal_.price(defaults_,job_.venue(),Activity::Private);
+}
+u32 Controller::extraQuote() const {
+    return journal_.price(defaults_,job_.venue(),Activity::Extra);
+}
 void Controller::start(Activity kind,Person customer) {
+    const bool pair=kind==Activity::Pair;
+    auto admitted=[&](bool acquired) -> std::optional<club::DanceSpot> {
+        if (chat_.phase!=Talk::Answering || !chat_.yes || chat_.offer!=Activity::Pair ||
+            chat_.partner!=customer || !chat_.floorIndex) return {};
+        auto spot=pairSpot(customer,acquired);
+        if (!spot || spot->floor.index!=chat_.floorIndex) return {};
+        return spot;
+    };
     if (!available() || !world_.eligible(cfg_) || !world_.openForWork() ||
         !job_.onDuty() || job_.busy() || job_.venue()!=world_.venue || !journal_.offers(kind) ||
         (kind==Activity::Extra && !job_.extraAvailable(customer)) ||
         (needsCustomer(kind) && !guestOk(customer)) ||
         (kind==Activity::Group && !club_.performer(world_,dancer_)) ||
-        !closet_.verify(client_,world_.player) || (customer && !club_.keep(customer))) {
+        !closet_.verify(client_,world_.player) || (pair && !admitted(false)) ||
+        (customer && !club_.keep(customer))) {
         if (job_.vip()) leaveBooth();
         else clearTalk();
         report("unavailable");
         return;
     }
 
+    const auto spot=pair?admitted(true):std::nullopt;
+    if (pair && !spot) {
+        clearTalk();
+        report("unavailable");
+        return;
+    }
     Pose origin=pose(world_.player);
     if (kind==Activity::Group) origin.yaw=pose(dancer_).yaw;
     const bool census=kind==Activity::Pole || kind==Activity::Private;
     const provider::Offer offer(club_.site(),kind,world_.player,customer,origin,
-        census ? club_.candidates(world_) : provider::Census{},cfg_.privateMs);
+        census ? club_.candidates(world_) : provider::Census{},pair?0:cfg_.privateMs,spot);
     const auto language=text_.portuguese()?AE_LANG_PT:AE_LANG_EN;
+    arrival_.capture(kind,world_,customer);
     const auto rc=offer.valid() ? client_.start(offer.request(),language) : AE2_UNAVAILABLE;
     if (rc!=AE2_OK) {
         // A denied request cannot consume an existing reservation.
         if (cfg_.diagnostics) log("Request rejected, result="+std::to_string(rc));
-        if (customer && (!job_.vip() || client_.held())) {
+        if (pair) clearTalk();
+        else if (customer && (!job_.vip() || client_.held())) {
             chat_={Talk::Menu,customer};
             quiet_=300;
         } else if (job_.vip()) leaveBooth();
@@ -33,7 +56,8 @@ void Controller::start(Activity kind,Person customer) {
         report(rc==AE2_BUSY?"not_ready":"unavailable");
         return;
     }
-    const auto id=job_.begin(kind,customer);
+    pairIndex_=spot?spot->floor.index:0;
+    const auto id=job_.begin(kind,customer,chat_.quote);
     if (!id) {
         cancelTicket(true);
         job_.leaveBooth();
@@ -43,17 +67,18 @@ void Controller::start(Activity kind,Person customer) {
     clearTalk();
     if (cfg_.diagnostics)
         log("Begin "+std::string(name(kind))+" #"+std::to_string(id)+" via Adult Enterprise");
-    stopSent_=switched_=outerOff_=false;
+    approach_.release(world_);
+    stopSent_=switched_=outerOff_=layerSubmitted_=false;
     sceneWait_=layerWait_=0;
     surveyPlace_=spaceProbeMs_=0;
 }
 
-void Controller::updateOccupants(Activity kind,Person guest,const AeStatus& status) {
-    if (kind!=Activity::Pole && kind!=Activity::Private) return;
+bool Controller::updateOccupants(Activity kind,Person guest,const AeStatus& status) {
+    if (kind!=Activity::Pole && kind!=Activity::Private) return true;
     // The origin may stream a different population from the selected booth.
     // Refresh immediately on each move, even if the last list was empty.
     const bool moved=status.placeId!=surveyPlace_;
-    if (!moved && spaceProbeMs_>dt_) { spaceProbeMs_-=dt_; return; }
+    if (!moved && spaceProbeMs_>technicalDt_) { spaceProbeMs_-=technicalDt_; return true; }
     surveyPlace_=status.placeId;
     spaceProbeMs_=120;
     CrowdCounts counts{};
@@ -63,8 +88,12 @@ void Controller::updateOccupants(Activity kind,Person guest,const AeStatus& stat
         log("Arrival place="+std::to_string(status.placeId)+" candidates="+std::to_string(counts.nearby)+
             " other="+std::to_string(counts.otherInterior)+" protected="+std::to_string(counts.protectedRole)+
             " unsafe="+std::to_string(counts.unsafe)+" allowed="+std::to_string(people.size()));
-    if (!client_.occupants(people) && cfg_.diagnostics)
-        log("Occupant list not accepted by the active session.");
+    if (!client_.occupants(people)) {
+        if (cfg_.diagnostics) log("Occupant list not accepted by the active session.");
+        return false;
+    }
+    if (task_.active()) permitted_=std::move(people);
+    return true;
 }
 
 bool Controller::maintainReservation() {
@@ -77,14 +106,23 @@ bool Controller::maintainReservation() {
 
 void Controller::progress(const provider::Sample& sample) {
     provider::accrue(job_,sample,[this](Credit money){ credit(money); },
-        [this](Person guest){ journal_.complete(Activity::Private,guest); });
+        [this](Person guest){
+            journal_.complete(Activity::Private,guest,job_.run().token,clockMinute());
+            if (const auto* p=journal_.profession(); !p || p->exhausted()) job_.setExhausted(true);
+        });
+    if (job_.stageDue()) job_.applaud(club_.customers(world_,cfg_.menOnly));
 }
 
 void Controller::active() {
     const auto& session=job_.run();
-    const auto issue=session.guest ? club_.customerIssue(world_,session.guest,cfg_.menOnly,4.f)
-                                    : std::string_view{};
-    if (!issue.empty() || (session.kind==Activity::Group && !club_.performer(world_,dancer_))) {
+    std::string_view issue;
+    if (session.kind==Activity::Pair) {
+        const auto spot=pairSpot(session.guest,true);
+        if (!spot || spot->floor.index!=pairIndex_) issue="floor";
+    } else if (session.guest) issue=club_.customerIssue(world_,session.guest,cfg_.menOnly,4.f);
+    const bool transfer=issue=="range" &&
+                        (session.kind==Activity::Private || session.kind==Activity::Extra);
+    if ((!issue.empty() && !transfer) || (session.kind==Activity::Group && !club_.performer(world_,dancer_))) {
         if (cfg_.diagnostics) log("Activity lost participant: "+std::string(issue.empty()?"performer":issue));
         finish(Stop::Invalid);
         return;
@@ -96,6 +134,12 @@ void Controller::active() {
         return;
     }
     const auto& s=sample->status;
+    const auto arrival=arrival_.observe(s,world_,session.guest,club_.site(),session.kind,technicalNow_);
+    if (arrival==Arrival::Result::Reject || (arrival==Arrival::Result::Wait
+            ? !club_.arriving(world_,session.guest,cfg_.menOnly) : !issue.empty())) {
+        finish(Stop::Invalid);
+        return;
+    }
     // Record transitions and coarse intervals only. Do not log actor handles.
     if (cfg_.diagnostics && (lastDiagnostic_.ticket!=s.ticket || lastDiagnostic_.stage!=s.stage ||
         lastDiagnostic_.changes!=s.changes || lastDiagnostic_.placeId!=s.placeId ||
@@ -115,14 +159,17 @@ void Controller::active() {
         finish(provider::classify(job_,*sample,stopSent_));
         return;
     }
-    if (s.stage!=AE_CLOSING) updateOccupants(session.kind,session.guest,s);
+    if (s.stage!=AE_CLOSING && !updateOccupants(session.kind,session.guest,s) &&
+        arrival==Arrival::Result::Wait) { finish(Stop::Invalid); return; }
     if (s.stage!=AE_PLAYING || !sample->confirmed() || stopSent_) {
-        sceneWait_+=dt_;
-        if (sceneWait_>30000) finish(Stop::Invalid);
+        sceneWait_=technical::advance(sceneWait_,technicalDt_,technical::sceneMs);
+        if (sceneWait_>=technical::sceneMs) finish(Stop::Invalid);
         return;
     }
     sceneWait_=0;
     progress(*sample);
+    if (session.kind==Activity::Private && (s.signals&AE_FOCUSED))
+        lapClock(meeting::secondsLeft(cfg_.privateMs,session.activeMs));
     if (isSocial(session.kind) && job_.durationReached()) {
         stopSent_=client_.command(AE_COMPLETE_GESTURE);
         if (!stopSent_) finish(Stop::Invalid);
@@ -133,10 +180,11 @@ void Controller::active() {
         if (!outerOff_) {
             outerOff_=closet_.verify(client_,world_.player,false);
             if (!outerOff_) {
-                if (!layerWait_ || (layerWait_/300)!=(layerWait_+dt_)/300)
-                    closet_.layer(client_,world_.player,false);
-                layerWait_+=dt_;
-                if (layerWait_>2500) finish(Stop::Invalid);
+                const auto before=layerWait_;
+                layerWait_=technical::advance(before,technicalDt_,technical::layerMs);
+                if (layerWait_>=technical::layerMs) finish(Stop::Invalid);
+                else if (!layerSubmitted_ && (!before || before/300!=layerWait_/300))
+                    layerSubmitted_=closet_.layer(client_,world_.player,false);
                 return;
             }
         }
@@ -171,7 +219,7 @@ void Controller::paymentNotice(Credit money,Payment result) {
         log(std::string(name(money.reason))+" credit #"+std::to_string(money.serial)+
             " amount="+std::to_string(money.dollars)+" status="+std::to_string(int(result)));
     if (result==Payment::Confirmed) {
-        journal_.deposit(money.dollars,money.gratuity);
+        if (!money.mission) journal_.deposit(money.dollars,money.gratuity);
         const auto title=money.gratuity==money.dollars ? text_("tip") :
             money.gratuity ? text_.amount("private_with_tip",money.gratuity) :
             text_(money.reason==Activity::Extra ? "extra_paid" : "private_paid");
@@ -192,10 +240,14 @@ void Controller::finish(Stop reason) {
         log("Finish #"+std::to_string(session.token)+" active_ms="+std::to_string(session.activeMs)+
             " completed="+std::to_string(receipt.completed)+" reserved="+std::to_string(held));
     credit(receipt.credit);
-    if (receipt.completed && session.kind==Activity::Extra)
-        journal_.complete(Activity::Extra,session.guest);
-    if (session.kind==Activity::Pole || session.kind==Activity::Private || session.kind==Activity::Extra)
-        recoat_=4500;
+    if (receipt.completed && session.kind==Activity::Extra) {
+        journal_.complete(Activity::Extra,session.guest,session.token,clockMinute());
+        if (const auto* p=journal_.profession(); !p || p->exhausted()) job_.setExhausted(true);
+    }
+    if (session.kind==Activity::Pole || session.kind==Activity::Private || session.kind==Activity::Extra) {
+        recoat_=technical::recoatMs;
+        recoatSubmitted_=false;
+    }
     if (held) { chat_={Talk::Menu,session.guest}; return; }
     job_.leaveBooth();
     if (session.guest && (receipt.completed || reason==Stop::Canceled || reason==Stop::Occupied))
@@ -207,6 +259,10 @@ void Controller::finish(Stop reason) {
 
 void Controller::returnToFloor(bool resume) {
     // AE owns all physical transitions. Only update the conversation here.
+    if (pairIndex_) {
+        pairIndex_=0;
+        club_.release();
+    }
     if (resume && job_.onDuty() && chat_.phase==Talk::Menu && guestOk(chat_.partner)) {
         quiet_=300;
         return;
@@ -217,8 +273,9 @@ void Controller::returnToFloor(bool resume) {
 
 void Controller::cancelTicket(bool bringBack) {
     if (!client_.ticket()) return;
-    const auto operation=!bringBack ? AE_ABANDON : client_.held() ? AE_RELEASE : AE_CANCEL;
-    client_.command(operation);
+    const bool releasing=bringBack && client_.held();
+    const bool accepted=client_.cancel(bringBack);
+    if (trial_.active && releasing) trial_.release=accepted?2:1;
     if (!draining_) drainMs_=0;
     draining_=true;
     returnAfterDrain_=bringBack;
@@ -227,9 +284,10 @@ void Controller::cancelTicket(bool bringBack) {
 bool Controller::drain() {
     if (!draining_) return false;
     const auto sample=client_.observe();
+    if (trial_.active && sample) trial_.sample(*sample);
     if (sample && !sample->terminal()) {
-        drainMs_+=dt_;
-        if (drainMs_<AE_LEASE_MS) return true;
+        drainMs_=technical::advance(drainMs_,technicalDt_,technical::returnMs);
+        if (drainMs_<technical::returnMs) return true;
         // Releasing the connection is the last resort. Never handle a
         // receipt as a fresh success after a local cancellation.
         client_.disconnect();

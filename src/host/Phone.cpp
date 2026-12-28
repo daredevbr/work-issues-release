@@ -6,9 +6,9 @@
 
 namespace wi::host {
 namespace {
-bool canShowInvitation(const Services& services) {
+bool canShowInvitation(PhoneState phone) {
     // The camera can still be establishing the scene after free roam starts.
-    return !services.phoneOpen() && invoke<bool>(n::CAMERA::IS_SCREEN_FADED_IN) &&
+    return phone==PhoneState::Closed && invoke<bool>(n::CAMERA::IS_SCREEN_FADED_IN) &&
            invoke<bool>(n::CAMERA::IS_GAMEPLAY_CAM_RENDERING) &&
            !nat::isCinematicCamRendering();
 }
@@ -36,7 +36,7 @@ void Phone::reset() {
     api_.withdraw();
     dropVisit();
     busyPhone_=pendingNotice_=false;
-    elapsed_=0;
+    elapsed_=retryNotice_=0;
 }
 
 void Phone::deliver(u64 generation,Save& save,Journal& journal,u32 dt) {
@@ -56,14 +56,34 @@ void Phone::deliver(u64 generation,Save& save,Journal& journal,u32 dt) {
 }
 
 void Phone::navigate(Key key,u64 generation,Save& save,Journal& journal) {
-    if (key==Key::Accept && nav_.readLast(save.messages) && !journal.qos(save.invited())) return;
-    const auto result=nav_.press(key,save.messages);
+    const auto& opts=journal.options();
+    const auto messages=journal.pages(save);
+    if (key==Key::Accept && nav_.inQoS() && nav_.row()<content_.choices.size() &&
+        (content_.choices[nav_.row()].flags&AE_OG_DISABLED)) return;
+    const auto result=nav_.press(key,messages);
+    bool saved=true;
     if (result==Navigation::Close) {
-        // Keep publishing this exact page until AE has drained the input.
-        leaving_=api_.leave(visit_,page_,origin_==AE_OG_INBOX?AE_OG_RETURN:AE_OG_EXIT);
+        // The link keeps the inbox visit but switches its destination to the grid.
+        leaving_=api_.leave(visit_,page_,nav_.inQoS()?AE_OG_EXIT:AE_OG_RETURN);
     } else if (result==Navigation::Toggle) {
-        if (!cfg_.phoneTile && preferences[nav_.row()]==Preference::QoSShortcut) return;
-        if (!journal.toggle(preferences[nav_.row()])) svc_.say(text_("options_error"));
+        if (!nav_.row() && (!cfg_.phoneTile || !save.invited())) return;
+        saved=journal.toggle(preferences[nav_.row()]);
+    } else if (result==Navigation::Guests && opts) {
+        saved=journal.setGuests(!opts->menOnly(cfg_));
+    } else if (result==Navigation::Tips && opts) {
+        saved=journal.setGroupTips(!opts->groupTips(cfg_));
+    } else if (result==Navigation::Edit && opts) {
+        nav_.edit(opts->base(cfg_,venues[nav_.club()].id));
+    } else if (result==Navigation::Save) {
+        saved=journal.setFees(venues[nav_.club()].id,nav_.fees());
+        if (saved) nav_.press(Key::Back,messages);
+    } else if (result==Navigation::Reset) {
+        if (!save.invited() || save.recovering() || !journal.resetProfession()) {
+            svc_.say(text_("save_error"));
+            return;
+        }
+        pendingNotice_=true;
+        nav_.open(App::QoS);
     } else if (result==Navigation::Language) {
         Save next=save;
         next.language=save.language==Language::Auto?Language::Portuguese:
@@ -71,6 +91,7 @@ void Phone::navigate(Key key,u64 generation,Save& save,Journal& journal) {
         if (svc_.store(generation,next)) save=std::move(next);
         else svc_.say(text_("save_error"));
     }
+    if (!saved) svc_.say(text_("options_error"));
 }
 
 void Phone::consume(const AeOgView& view,const AeOgEvent& event,Save& save,Journal& journal) {
@@ -92,11 +113,11 @@ void Phone::consume(const AeOgView& view,const AeOgEvent& event,Save& save,Journ
     if ((view.flags&AE_OG_SUSPEND) || leaving_ || !(event.state&AE_OG_VIEWING) ||
         (event.state&AE_OG_RELEASING)) return;
     if (event.kind==AE_OG_OPEN) {
-        if (visit_ || event.page || event.row ||
+        if (visit_ || event.page || event.row || (event.origin==AE_OG_INBOX && !save.messages) ||
             (event.origin!=AE_OG_INBOX && (event.origin!=AE_OG_SHORTCUT || !view.shortcut))) return;
         visit_=event.visit;
         origin_=event.origin;
-        nav_.open(origin_==AE_OG_INBOX?App::Onlygram:App::QoS);
+        nav_.open(origin_==AE_OG_INBOX?App::Onlygram:App::QoS,journal.firstPage(save));
         if (origin_==AE_OG_INBOX && !journal.acknowledgeInvitation(save.invited())) {
             pendingOpen_=true;
             retryOpen_=2000;
@@ -115,25 +136,26 @@ void Phone::publish(u64 generation,Save& save,Journal& journal,bool suspend) {
     view.generation=generation;
     view.language=text_.portuguese()?AE_LANG_PT:AE_LANG_EN;
     const auto name=phoneLabel(text_("name"),96);
-    const auto preview=phoneLabel(text_("invitation"),192);
+    const auto* p=journal.profession();
+    const auto preview=save.messages?phoneLabel(text_(p && p->taskMessages()?"work_call":"invitation"),192):"";
     view.name=name.c_str();
     view.preview=preview.c_str();
     view.flags=AE_OG_LANGUAGE_KEY;
-    if (!journal.data() || !journal.data()->read) view.flags|=AE_OG_UNREAD;
+    if (!save.messages) view.flags|=AE_OG_NO_THREAD;
+    else if (!p || !p->history.read || p->taskUnread()) view.flags|=AE_OG_UNREAD;
     if (suspend) view.flags|=AE_OG_SUSPEND;
     AeOgShortcut shortcut{};
     const auto label=phoneLabel(text_("qos"),64);
-    if (journal.qos(save.invited())) {
+    // A hidden tile must always have a recovery link. Keep it published
+    // until the invitation is complete and during the originating visit.
+    if (!save.invited() || origin_==AE_OG_SHORTCUT ||
+        (cfg_.phoneTile && (!journal.options() || journal.options()->enabled(Preference::QoSShortcut)))) {
         view.flags|=AE_OG_UNLOCKED;
-        // Unpinning from the shortcut itself must not revoke the current
-        // visit. Stop publishing the icon on the first idle frame instead.
-        if (origin_==AE_OG_SHORTCUT || (cfg_.phoneTile && journal.options() &&
-                journal.options()->enabled(Preference::QoSShortcut))) {
-            static_assert(sizeof(art::Pixels)==AE_OG_ICON_BYTES);
-            shortcut={label.c_str(),art::shortcutIcon().data(),AE_OG_ICON_BYTES,1};
-            view.shortcut=&shortcut;
-        }
+        static_assert(sizeof(art::Pixels)==AE_OG_ICON_BYTES);
+        shortcut={label.c_str(),art::shortcutIcon().data(),AE_OG_ICON_BYTES,1};
+        view.shortcut=&shortcut;
     }
+    if (visit_ && nav_.inQoS()) view.flags|=AE_OG_UNLOCKED|AE_OG_APP;
 
     std::array<AeOgRow,AE_OG_MAX_ROWS> rows{};
     std::array<AeOgBubble,AE_OG_MAX_BUBBLES> bubbles{};
@@ -156,6 +178,10 @@ void Phone::publish(u64 generation,Save& save,Journal& journal,bool suspend) {
         view.body=content_.body.c_str();
         view.hint=content_.hint.c_str();
         view.selected=content_.selected;
+        if (content_.progress) {
+            view.flags|=AE_OG_PROGRESS;
+            view.reserved=*content_.progress;
+        }
         for (const auto& r:content_.choices)
             rows[view.rowCount++]={r.id,r.flags,r.label.c_str(),r.detail.c_str()};
         for (const auto& b:content_.messages)
@@ -167,16 +193,23 @@ void Phone::publish(u64 generation,Save& save,Journal& journal,bool suspend) {
     if (api_.present(view,event)!=AE2_OK) {
         api_.withdraw();
         dropVisit();
-        busyPhone_=svc_.phoneOpen();
+        // Onlygram has no current event. The independent phone state remains
+        // with the controller, including the possibility of no reading.
+        busyPhone_=false;
         return;
     }
     // A failed or revoked publication never counts as displaying the last beat.
     if (!suspend && !leaving_ && view.page && event.generation==generation &&
-        (event.state&AE_OG_VIEWING) && nav_.readLast(save.messages)) journal.markRead();
+        (event.state&AE_OG_VIEWING) && !(event.state&AE_OG_RELEASING) && !nav_.inQoS()) {
+        if (nav_.page()==2) journal.markRead();
+        if (auto part=journal.taskPage(nav_.page()); part && part->receipt)
+            journal.markTaskRead(part->receipt);
+    }
     consume(view,event,save,journal);
 }
 
-void Phone::tick(const World& w,Save& save,Journal& journal,u32 dt,bool visible,bool mayDeliver,bool suspend) {
+void Phone::tick(const World& w,Save& save,Journal& journal,u32 dt,u32 technicalDt,PhoneState phone,
+                 bool visible,bool mayDeliver,bool suspend) {
     if (epoch_!=api_.epoch()) {
         dropVisit();
         busyPhone_=false;
@@ -185,14 +218,22 @@ void Phone::tick(const World& w,Save& save,Journal& journal,u32 dt,bool visible,
     }
     if (!visible || !api_.connected()) { reset(); return; }
     const bool first=!save.messages;
-    const bool notify=(first || pendingNotice_) && mayDeliver && canShowInvitation(svc_);
+    const bool notify=(first || pendingNotice_) && mayDeliver && canShowInvitation(phone);
     if (first && !notify) elapsed_=0;
     else if (mayDeliver && !save.invited()) deliver(w.generation,save,journal,dt);
-    if (!save.messages) { api_.withdraw(); dropVisit(); busyPhone_=false; return; }
-    if (pendingNotice_ && notify && svc_.notice(VISE_GAMEUI_NOTICE_TOAST,"",text_("new_message"),5.4f))
-        pendingNotice_=false;
+    retryNotice_-=std::min(retryNotice_,technicalDt);
+    const bool invitation=pendingNotice_ && notify;
+    const bool task=mayDeliver && save.invited() && journal.profession() &&
+                    journal.profession()->taskNotice() && canShowInvitation(phone);
+    if (!retryNotice_ && (invitation || task)) {
+        if (!svc_.notice(VISE_GAMEUI_NOTICE_TOAST,"",text_("new_message"),5.4f)) retryNotice_=500;
+        else {
+            if (invitation) pendingNotice_=false;
+            if (task) journal.markTaskNotified();
+        }
+    }
     if (pendingOpen_ && !suspend && !leaving_) {
-        retryOpen_-=std::min(retryOpen_,dt);
+        retryOpen_-=std::min(retryOpen_,technicalDt);
         if (!retryOpen_) {
             pendingOpen_=!journal.acknowledgeInvitation(save.invited());
             retryOpen_=2000;

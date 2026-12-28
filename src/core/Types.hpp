@@ -17,7 +17,7 @@ struct Person {
     bool operator==(const Person&) const = default;
 };
 
-enum class Activity : u32 { None, Hug, Kiss, Pole, Group, Private, Extra };
+enum class Activity : u32 { None, Hug, Kiss, Pole, Group, Private, Extra, Pair };
 // Persisted IDs in WIJ1. None is used only outside a verified venue.
 enum class Venue : u32 { None=0, Hearts=1, Nine=2, Delights=3 };
 enum class Access { Unknown, Open, Closed, StoryLocked };
@@ -29,8 +29,20 @@ struct Settings {
     Gate gate{Gate::Boobie};
     bool menOnly{true}, directExtras{true}, groupTips{true}, privateTips{true}, diagnostics{};
     bool phoneTile{true}, requireClimax{}, blockWithJason{};
-    u32 tipLow{10}, tipHigh{50}, tipMs{15000}, privateFee{500}, extraFee{1000};
-    u32 privateMs{45000}, minExtraMs{}, hugMs{4000}, kissMs{5000};
+    u32 tipLow{1}, tipHigh{50}, tipMs{15000}, privateFee{500}, extraFee{1000};
+    struct Fees { u32 dance{},extra{}; bool operator==(const Fees&) const = default; };
+    std::array<Fees,3> clubFees{};
+    // Zero means inherit the original global fee. Round to the nearest dollar.
+    u32 price(Venue id,Activity kind,u32 level) const {
+        if (id<Venue::Hearts || id>Venue::Delights || level<1 || level>20 ||
+            (kind!=Activity::Private && kind!=Activity::Extra)) return 0;
+        const auto& fees=clubFees[static_cast<u32>(id)-1];
+        const auto base=kind==Activity::Private ? (fees.dance?fees.dance:privateFee) :
+                                                  (fees.extra?fees.extra:extraFee);
+        const auto percent=level<=5?75u:level<=10?100u:level<=15?150u:200u;
+        return (base*percent+50)/100;
+    }
+    u32 privateMs{45000}, minExtraMs{}, hugMs{5000}, kissMs{6000};
     u32 offerPauseMs{8000}, exitGraceMs{2000}, acceptPercent{85};
 };
 
@@ -61,6 +73,7 @@ struct World {
     Story story{};
     Venue venue{};
     bool accepting{true}; // Session-only availability from the venue directory.
+    bool loading{}; // Explicit loading screen, distinct from a missing actor or a player switch.
     [[nodiscard]] bool openForWork() const {
         return inside && accepting && story.allows(venue);
     }
@@ -73,7 +86,7 @@ constexpr bool isSocial(Activity kind) {
     return kind == Activity::Hug || kind == Activity::Kiss;
 }
 constexpr bool needsCustomer(Activity kind) {
-    return isSocial(kind) || kind == Activity::Private || kind == Activity::Extra;
+    return isSocial(kind) || kind == Activity::Private || kind == Activity::Extra || kind == Activity::Pair;
 }
 
 constexpr std::string_view name(Activity kind) {
@@ -84,6 +97,7 @@ constexpr std::string_view name(Activity kind) {
     case Activity::Group: return "group";
     case Activity::Private: return "private";
     case Activity::Extra: return "extra";
+    case Activity::Pair: return "pair";
     default: return "idle";
     }
 }

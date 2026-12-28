@@ -1,0 +1,22 @@
+# Work Issues 0.6.0 · Avisos
+
+Work Issues é um projeto independente e não oficial. Copyright © 2026 colaboradores do Work Issues. O código original do mod, o instalador e os scripts de compilação estão disponíveis sob a GNU General Public License, somente versão 3, sem garantia. A licença integral está em `LICENSE`. Os materiais de terceiros conservam suas próprias licenças.
+
+O botão **Código-fonte** exporta o mesmo arquivo que `WorkIssues-0.6.0-source.zip`. As instruções de compilação estão em `BUILD.md`. A distribuição inclui os fontes correspondentes do WI e do instalador, com seus scripts de compilação.
+
+Em 28 de dezembro de 2026, os colaboradores do Work Issues prepararam a versão 0.6.0, com mudanças na carreira e no telefone, nos uniformes, limites de atendimento, pausa e seleção da pasta de plugins do VISE no LARP e no VODKA. Siga o `plugins_dir` efetivo da seção `[vise]` da cópia escolhida. Remova a edição anterior com as ferramentas originais antes da troca. Consulte as [instruções em português](GUIA.md) ou o [guia em inglês](GUIDE.md).
+
+## Interfaces incluídas nos fontes e créditos
+
+- O Adult Enterprise 0.6.0 fornece a ABI 2 de cenas, a ABI 1 do Onlygram e a extensão de dança a dois. O ZIP de fontes inclui os cabeçalhos públicos originais e a licença em `upstream/AdultEnterprise/`. O módulo, o instalador e a biblioteca de animações são obtidos à parte. As somas exatas dos cabeçalhos compatíveis, do módulo e do manifesto estão em `tools/provider.json` no ZIP de fontes.
+- O [VISE 1.1.0](https://github.com/letilav0/VISE/tree/e447e6cd609ea392f3ad6ba88ffd07c0f780cb84), copyright © 2026 letilav0, fornece as interfaces do SDK, as declarações de Game UI, o catálogo de modelos e as declarações de compatibilidade do ViceHook. A distribuição de fontes inclui os cabeçalhos necessários, a definição de exportação e a licença. Consulte a [licença MIT do VISE](licenses/VISE-MIT.txt).
+- O [Kerosene](https://github.com/ACDevkit/Kerosene), copyright © 2026 ACDevkit e colaboradores, forneceu os dados de modelos creditados no catálogo do VISE. Consulte a [licença MIT do Kerosene](licenses/Kerosene-MIT.txt).
+- [ViceHook](https://github.com/0x000NULL/vicehook), copyright © 2026 Ethan Aldrich. Consulte a [licença MIT do ViceHook](licenses/ViceHook-MIT.txt). A [lista de clipes](https://github.com/0x000NULL/vicehook/blob/d8f12019bdfceef918055c56d00c7e937dcc3284/menu/cliplist.h) serviu de referência para os identificadores de animações. As chamadas do jogo usam a camada de compatibilidade distribuída pelo VISE.
+- As declarações nativas do VISE dão crédito a ragetools/vi-natives e reditec. O ViceHook também dá crédito ao GTA VI NativeDB do ScriptHook VI (modpapi, revisão 505c54a) sob [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Consulte as [notas de atribuição e adaptação do ViceHook](https://github.com/0x000NULL/vicehook/blob/d8f12019bdfceef918055c56d00c7e937dcc3284/NOTICE.md). O Work Issues usa identificadores pelos cabeçalhos do VISE. Esta distribuição não inclui a base de nativas avulsa nem o runtime do ViceHook.
+- As referências de [clube](https://github.com/fxceless/VISF/blob/d49b6134b2e782faa663154b4b8fe4703b484c32/mods/intimacy/src/strip_club.rs) e [posição relativa](https://github.com/fxceless/VISF/blob/d49b6134b2e782faa663154b4b8fe4703b484c32/mods/intimacy/src/escort.rs) do VISF orientaram medições locais. O VISF não é necessário.
+
+## Jogo e conteúdo de terceiros
+
+A Rockstar Games, a Take-Two e os autores dos projetos citados não patrocinam nem endossam esta edição. Os nomes e marcas pertencem aos respectivos titulares. A licença do software não concede direitos sobre o jogo nem sobre bibliotecas de animação de terceiros.
+
+Obtenha e use separadamente o jogo, LARP ou VODKA, VISE, Adult Enterprise e quaisquer pacotes autorizados. Esta distribuição não inclui arquivos dos jogos da Rockstar, recursos proprietários de terceiros, saves, pacotes de animação nem binários externos de execução. O projeto não apoia pirataria nem violação de direitos.

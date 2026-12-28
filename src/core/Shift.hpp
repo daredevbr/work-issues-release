@@ -3,6 +3,8 @@
 #include "Types.hpp"
 #include <optional>
 #include <random>
+#include <span>
+#include <vector>
 
 namespace wi {
 enum class Stop { Normal, Canceled, Occupied, Invalid, Load };
@@ -14,6 +16,7 @@ struct Session {
     Person guest{};
     u32 activeMs{}, tipElapsed{};
     bool started{}, climax{};
+    u32 quote{};
 };
 
 // Only the core can issue a credit. The host must consume it once in the
@@ -23,6 +26,7 @@ struct Credit {
     Activity reason{};
     u32 dollars{};
     u32 gratuity{}; // Included in dollars. One deposit even on the fee tick.
+    bool mission{};
     bool operator==(const Credit&) const = default;
     explicit operator bool() const { return dollars != 0; }
 };
@@ -36,6 +40,7 @@ class Shift {
 public:
     explicit Shift(const Settings& settings, u32 seed) : cfg_(settings), random_(seed) {}
     bool open(const World& w, bool invited, bool atDesk, bool outfitVerified);
+    bool openMission(const World& w, Person boss, u32 bonus);
     Check check(const World& w, u32 dt);
     void close();
     [[nodiscard]] bool onDuty() const { return bool(owner_); }
@@ -47,9 +52,26 @@ public:
     [[nodiscard]] Money earnings() const { return total_; }
     [[nodiscard]] bool extraAvailable(Person guest) const;
     void leaveBooth() { vip_ = {}; }
-    bool accepts();
+    // Scores are scoped to this shift and the complete live identity only.
+    u32 affinity(Person guest);
+    u32 acceptance(Person guest) { return 20u*affinity(guest); }
+    bool accepts(Activity kind, Person guest);
+    void declined(Person guest);
+    void talked(Person guest);
+    [[nodiscard]] bool stageDue() const { return stageMs_>=60000; }
+    void applaud(std::span<const Person> guests);
+    void setExhausted(bool value);
+    void setGroupTips(bool on) {
+        cfg_.groupTips=on;
+        if (!on) {
+            floor_={};
+            if (run_.kind==Activity::Group) run_.tipElapsed=0;
+        }
+    }
+    // One authorized step per shift. Zero is the unpaid trial dance.
+    bool mission(Person boss, u32 bonus);
     // The caller validates the live ped and asks for consent before begin.
-    u64 begin(Activity kind, Person guest = {});
+    u64 begin(Activity kind, Person guest = {}, std::optional<u32> quote = {});
     Credit observe(u64 token, u32 dt, bool playing, bool climax = false);
     // The game's own dance stays under player control. Track tips without
     // claiming a workstation, taking a guest or blocking another interaction.
@@ -61,14 +83,21 @@ public:
     bool claim(const Credit& credit);
     void account(Money confirmed) { if (confirmed > 0) total_ += confirmed; }
 private:
+    struct GuestScore { Person person; u32 value; };
+    bool enter(const World& w);
+    std::vector<GuestScore> scores_;
+    GuestScore* score(Person guest);
+    void improve(Person guest);
+    [[nodiscard]] bool validGuest(Person guest) const;
     Credit issue(const Session& source, u32 fee, u32 gratuity=0);
     u32 advanceTip(Session& source,u32 dt);
     Settings cfg_;
     std::mt19937 random_;
-    Person owner_{}, vip_{};
+    Person owner_{}, vip_{}, boss_{};
     Venue venue_{};
-    u64 generation_{}, sequence_{}, issued_{}, claimed_{};
-    u32 outsideMs_{};
+    u64 generation_{}, sequence_{}, issued_{}, claimed_{}, stageMs_{};
+    u32 outsideMs_{}, bonus_{};
+    bool exhausted_{}, missionUsed_{};
     Money total_{};
     Credit pending_{};
     Session run_{},floor_{};

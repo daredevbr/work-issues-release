@@ -17,11 +17,6 @@ u32 conversationButtons() {
     }
     return pressed;
 }
-bool keyboardAction() {
-    DWORD process{};
-    GetWindowThreadProcessId(GetForegroundWindow(),&process);
-    return process==GetCurrentProcessId() && (GetAsyncKeyState('U')&0x8000);
-}
 }
 void Prompts::clear() {
     if (group_) ui_.group_close(ui_.ctx,group_);

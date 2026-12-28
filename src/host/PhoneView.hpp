@@ -28,6 +28,7 @@ struct PhonePage {
     std::vector<Choice> choices;
     std::vector<Bubble> messages;
     u32 selected{};
+    std::optional<u32> progress{};
     bool operator==(const PhonePage&) const = default;
 };
 
@@ -36,20 +37,13 @@ struct PhoneView {
     const Text& text;
     const Settings& cfg;
     const Save& save;
-    const Journal& journal;
+    const WorkStatus& journal;
     PhonePage compose() const;
 private:
-    struct Row { std::string label,value; };
     std::string language() const;
-    std::string title() const;
-    std::string primary() const;
     std::string status(size_t index) const;
-    std::string historyStatus() const;
-    std::string optionLabel(size_t index) const;
-    std::string optionHint() const;
-    bool optionAvailable(size_t index) const;
-    std::string optionValue(size_t index) const;
+    std::string task() const;
+    std::string tier() const;
     std::string cash(u64 dollars) const;
-    std::vector<Row> rows() const;
 };
 }
